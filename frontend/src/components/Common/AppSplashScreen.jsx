@@ -39,7 +39,11 @@ function isWebGLAvailable() {
   }
 }
 
+// Default splash screen display duration in seconds (increase here or via props to extend splash time)
+export const DEFAULT_SPLASH_DURATION_SECONDS = 3;
+
 export default function AppSplashScreen({
+  durationSeconds = DEFAULT_SPLASH_DURATION_SECONDS,
   isAppReady = true,
   onFinished,
   branding
@@ -49,6 +53,7 @@ export default function AppSplashScreen({
   const [isInfinityVisible, setIsInfinityVisible] = useState(false);
   const [isLogoVisible, setIsLogoVisible] = useState(false);
   const [isTaglineVisible, setIsTaglineVisible] = useState(false);
+  const [loadingProgress, setLoadingProgress] = useState(10);
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
   const [hasWebGL, setHasWebGL] = useState(true);
 
@@ -98,29 +103,49 @@ export default function AppSplashScreen({
     };
   }, []);
 
-  // Bulletproof, mount-only guaranteed exit coordination:
-  // - Starts once on component mount with [] dependencies (never reset by parent re-renders)
-  // - At 2200ms: triggers smooth 350ms fade-out (opacity 0)
-  // - At 2550ms: fully unmounts splash and calls onFinished
+  // Animate loading progress over the configured splash duration
+  useEffect(() => {
+    const totalMs = Math.max(1, Number(durationSeconds) || DEFAULT_SPLASH_DURATION_SECONDS) * 1000;
+    const intervalMs = 60;
+    const step = 90 / (totalMs / intervalMs);
+
+    const progressTimer = setInterval(() => {
+      setLoadingProgress((prev) => {
+        if (prev >= 98) {
+          clearInterval(progressTimer);
+          return 100;
+        }
+        return Math.min(prev + step, 98);
+      });
+    }, intervalMs);
+
+    return () => clearInterval(progressTimer);
+  }, [durationSeconds]);
+
+  // Bulletproof guaranteed exit coordination based on durationSeconds:
+  // Stays visible for the configured durationSeconds (e.g. 3s), then smoothly fades out over 500ms
   useEffect(() => {
     let unmountTimer = null;
+    const durationMs = Math.max(1, Number(durationSeconds) || DEFAULT_SPLASH_DURATION_SECONDS) * 1000;
+    const fadeDurationMs = 500; // smooth 500ms fade-out transition
 
     const fadeTimer = setTimeout(() => {
       setIsFadingOut(true);
+      setLoadingProgress(100);
 
       unmountTimer = setTimeout(() => {
         setShouldRender(false);
         if (typeof onFinishedRef.current === 'function') {
           onFinishedRef.current();
         }
-      }, 350);
-    }, 2200);
+      }, fadeDurationMs);
+    }, durationMs);
 
     return () => {
       clearTimeout(fadeTimer);
       if (unmountTimer) clearTimeout(unmountTimer);
     };
-  }, []); // Mount-only! Immune to all re-renders!
+  }, [durationSeconds]);
 
   // Three.js 3D Infinity Loop Setup and Render Loop
   useEffect(() => {
@@ -276,7 +301,7 @@ export default function AppSplashScreen({
       role="status"
       aria-live="polite"
       aria-label="Loopra Loading"
-      className={`fixed inset-0 z-[99999] bg-[#09090b] flex flex-col justify-between items-center select-none overflow-hidden transition-all duration-350 ease-out ${
+      className={`fixed inset-0 z-[99999] bg-[#09090b] flex flex-col justify-between items-center select-none overflow-hidden transition-all duration-500 ease-out ${
         isFadingOut
           ? 'opacity-0 scale-[1.02] pointer-events-none'
           : 'opacity-100 scale-100 pointer-events-auto'
@@ -356,6 +381,24 @@ export default function AppSplashScreen({
                 }
               }}
             />
+          </div>
+        </div>
+
+        {/* Loading Progress State Indicator */}
+        <div
+          className={`mt-4 w-44 sm:w-56 flex flex-col items-center gap-2 z-20 transition-all duration-700 ease-out ${
+            isTaglineVisible ? 'opacity-100 scale-100' : 'opacity-0 scale-95'
+          }`}
+        >
+          <div className="w-full h-1 bg-neutral-900/90 rounded-full overflow-hidden border border-amber-500/20 shadow-inner">
+            <div
+              className="h-full bg-gradient-to-r from-amber-500 via-amber-400 to-orange-500 rounded-full transition-all duration-100 ease-out shadow-[0_0_10px_rgba(245,158,11,0.5)]"
+              style={{ width: `${loadingProgress}%` }}
+            />
+          </div>
+          <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] tracking-wider uppercase font-semibold text-neutral-400">
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+            <span>Tuning Audio Sanctuary...</span>
           </div>
         </div>
       </div>

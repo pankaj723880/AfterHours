@@ -5,6 +5,9 @@ import { safeParseJsonResponse, fetchWithRetry, pingServerHealth, subscribeToWak
 import { CURATED_STATION_TRACKS } from './constants/curatedPlaylists';
 import HomeSearchBar from './components/Search/HomeSearchBar';
 
+// Configurable splash screen display duration in seconds (increase here to extend splash time in seconds)
+export const SPLASH_DURATION_SECONDS = 3; // increase here to extend splash time in seconds
+
 // Lazy-loaded heavy views and modals with automatic retry on stale/transient dynamic import failures
 const lazyWithRetry = (importFn, key = 'loopra_chunk_retry') =>
   lazy(() =>
@@ -55,6 +58,7 @@ const RelaxModeView = lazyWithRetry(() => import('./components/Relax/RelaxModeVi
 import CinematicVideoPlayer from './components/Player/CinematicVideoPlayer';
 import { requestVideoPictureInPicture, requestAudioPictureInPicture } from './utils/pictureInPictureManager';
 import AppSplashScreen from './components/Common/AppSplashScreen';
+import RouteLoadingSkeleton from './components/Common/RouteLoadingSkeleton';
 import CmsAnnouncementBar from './components/Common/CmsAnnouncementBar';
 import CmsHeroBanner from './components/Common/CmsHeroBanner';
 import CmsMaintenanceOverlay from './components/Common/CmsMaintenanceOverlay';
@@ -142,8 +146,17 @@ import { TrackDeduplicator, getCanonicalSongKey } from './utils/trackIdentity';
 import {
   isThumbnailUrlFormatValid,
   getCleanThumbnail,
+  validateThumbnailImage,
   invalidateVideoIdClient
 } from './utils/thumbnailValidator';
+import {
+  sanitizeTrackMetadata,
+  extractTrackVideoId,
+  getCleanMediaSessionArtwork,
+  syncMediaSessionPosition,
+  syncMediaSessionPlaybackState
+} from './utils/mediaSessionManager';
+export { sanitizeTrackMetadata, getCleanMediaSessionArtwork };
 import {
   getTabAuthToken,
   getTabAuthUser,
@@ -487,110 +500,7 @@ const formatTime = (secs) => {
   return `${m}:${s < 10 ? '0' : ''}${s}`;
 };
 
-/**
- * Production-Grade Track Metadata Sanitizer & Artist Extraction
- * Strips noisy YouTube suffixes, bracket tags, lyric/official clutter, and maps "Artist - Title" properly
- */
-export const sanitizeTrackMetadata = (rawTitle = '', rawArtist = '') => {
-  if (!rawTitle) return { title: 'Untitled Track', artist: rawArtist || 'Unknown Artist' };
 
-  let title = rawTitle
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, '&')
-    .trim();
-
-  let artist = (rawArtist || '').trim();
-
-  // 1. Strip common label suffixes from artist / channel title (e.g. "T-Series Official Channel" -> "T-Series")
-  if (artist) {
-    artist = artist
-      .replace(/\s*-\s*Topic$/i, '')
-      .replace(/\s*VEVO$/i, '')
-      .replace(/\s+Official(?:\s+(?:Channel|Music|Page|Audio))?$/i, '')
-      .trim();
-  }
-
-  // 2. Parse "Artist - Title" or "Artist | Title" pattern
-  const separatorMatch = title.match(/^([^|\-–—:]+?)\s*[-–—|:]\s*(.+)$/);
-  if (separatorMatch) {
-    const candidateArtist = separatorMatch[1].trim();
-    const candidateTitle = separatorMatch[2].trim();
-
-    // Verify candidate artist doesn't look like an episode or promo tag
-    if (candidateArtist.length > 1 && candidateArtist.length < 40 && !/^(episode|ep|full|new|top|official)/i.test(candidateArtist)) {
-      if (!artist || artist === 'Unknown Artist' || /VEVO|Topic|Official|Records|Music/i.test(artist)) {
-        artist = candidateArtist;
-      }
-      title = candidateTitle;
-    }
-  }
-
-  // 3. Strip noisy bracket tags and YouTube clickbait/format phrases
-  title = title
-    // Bracketed noise: [Official Video], (Audio), (Lyrics Video), etc.
-    .replace(/\s*[([{\u3010][^)\]}\u3011]*(?:official|audio|video|lyric|lyrics|full song|hd|4k|8k|remix|lofi|slowed|reverb|teaser|trailer|visualizer|short|mashup|jukebox|uhd|music video|prod\.|feat|ft\.)[^)\]}\u3011]*[)\]}\u3011]/gi, '')
-    // Trailing hyphens with noise: - Official Video / - Audio
-    .replace(/\s*-\s*(?:official\s*(?:video|audio|music|lyric)?|audio|video|lyrics?|full\s*song|remix|lo-?fi|slowed).*$/gi, '')
-    // Common promotional phrases
-    .replace(/\s*\|\s*(?:official|lyrics?|video|audio|full song|hd).*$/gi, '')
-    // Emojis and excess punctuation symbols
-    .replace(/[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{1F1E0}-\u{1F1FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu, '')
-    // Clean redundant spaces
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  // Fallback if cleaning stripped too aggressively
-  if (!title) {
-    title = rawTitle.replace(/[\[\]\(\)]/g, '').trim() || 'Untitled Track';
-  }
-
-  if (!artist || artist.toLowerCase() === 'unknown artist') {
-    artist = 'Loopra Music';
-  }
-
-  return { title, artist };
-};
-
-/**
- * Returns clean, high-resolution square artwork for MediaMetadata.
- * Ensures multi-resolution entries (96x96 up to 512x512) and avoids wide/distorted banners.
- */
-export const getCleanMediaSessionArtwork = (track) => {
-  if (!track) {
-    return [{ src: `${window.location.origin}/loopra-logo.png`, sizes: '512x512', type: 'image/png' }];
-  }
-
-  // Priority: explicit high-res square cover -> album art -> thumbnail -> image
-  const rawCandidate = track.coverArt || track.albumArt || track.image || track.thumbnail || '/loopra-logo.png';
-  let cleanUrl = typeof rawCandidate === 'string' && rawCandidate.trim() ? rawCandidate.trim() : '/loopra-logo.png';
-
-  // If YouTube thumbnail, prefer mqdefault or hqdefault/maxresdefault cleanly formatted
-  if (cleanUrl.includes('ytimg.com') || cleanUrl.includes('youtube.com')) {
-    const ytMatch = cleanUrl.match(/\/vi(?:_webp)?\/([a-zA-Z0-9_-]{11})\//) || cleanUrl.match(/[?&]v=([a-zA-Z0-9_-]{11})/);
-    if (ytMatch && ytMatch[1]) {
-      const vidId = ytMatch[1];
-      // Use clean HQ thumbnail
-      cleanUrl = `https://i.ytimg.com/vi/${vidId}/hqdefault.jpg`;
-    }
-  }
-
-  const absoluteUrl = cleanUrl.startsWith('http') || cleanUrl.startsWith('blob:') || cleanUrl.startsWith('data:')
-    ? cleanUrl
-    : `${window.location.origin}${cleanUrl.startsWith('/') ? '' : '/'}${cleanUrl}`;
-
-  const isPng = absoluteUrl.toLowerCase().endsWith('.png');
-  const mimeType = isPng ? 'image/png' : 'image/jpeg';
-
-  return [
-    { src: absoluteUrl, sizes: '96x96', type: mimeType },
-    { src: absoluteUrl, sizes: '128x128', type: mimeType },
-    { src: absoluteUrl, sizes: '192x192', type: mimeType },
-    { src: absoluteUrl, sizes: '256x256', type: mimeType },
-    { src: absoluteUrl, sizes: '384x384', type: mimeType },
-    { src: absoluteUrl, sizes: '512x512', type: mimeType }
-  ];
-};
 
 const handleImageLoad = (e) => {
   const target = e.currentTarget || e.target;
@@ -1727,11 +1637,11 @@ export default function App() {
     setShowSplashScreen(false);
   }, []);
 
-  // Unconditional safety ceiling: guarantee splash screen is removed within 2.8 seconds
+  // Safety ceiling: guarantee splash screen is removed within configured duration + 1000ms buffer
   useEffect(() => {
     const splashSafetyTimer = setTimeout(() => {
       setShowSplashScreen(false);
-    }, 2800);
+    }, (SPLASH_DURATION_SECONDS * 1000) + 1000);
     return () => clearTimeout(splashSafetyTimer);
   }, []);
 
@@ -5766,10 +5676,17 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
     try {
       localStorage.setItem('afterhours_current_time', seekTime.toString());
     } catch (e) {}
-    playerRef.current?.seekTo?.(seekTime, true);
+    if (playerRef.current && typeof playerRef.current.seekTo === 'function') {
+      playerRef.current.seekTo(seekTime, true);
+    }
+    if (offlineAudioRef.current && currentSong?.isOffline) {
+      try { offlineAudioRef.current.currentTime = seekTime; } catch (_) {}
+    }
     // Broadcast seek position to Room members if Listen Together is ON
     broadcastPlaybackToRoom(currentSong, isPlaying, seekTime);
-  }, [broadcastPlaybackToRoom, currentSong, isPlaying]);
+    // Keep mediaSession positionState strictly in sync whenever seeking
+    syncMediaSessionPositionState(seekTime, durationRef.current, isPlaying ? 1.0 : 1.0);
+  }, [broadcastPlaybackToRoom, currentSong, isPlaying, syncMediaSessionPositionState]);
 
   const toggleRepeatMode = () => {
     if (isRepeat === false || isRepeat === 'off') {
@@ -5783,19 +5700,9 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
 
   // Helper: Safely synchronize mediaSession positionState with bounds checking
   const syncMediaSessionPositionState = useCallback((pos, dur, rate = 1.0) => {
-    if (typeof window === 'undefined' || !('mediaSession' in navigator)) return;
-    if (typeof navigator.mediaSession.setPositionState !== 'function') return;
     const duration = typeof dur === 'number' && !isNaN(dur) ? dur : (durationRef.current || 0);
     const position = typeof pos === 'number' && !isNaN(pos) ? pos : (currentTimeRef.current || 0);
-    if (duration > 0 && isFinite(duration) && isFinite(position)) {
-      try {
-        navigator.mediaSession.setPositionState({
-          duration: Math.max(0, duration),
-          playbackRate: typeof rate === 'number' && rate > 0 ? rate : 1.0,
-          position: Math.min(Math.max(0, duration), Math.max(0, position))
-        });
-      } catch (_) {}
-    }
+    syncMediaSessionPosition(position, duration, rate);
   }, []);
 
   // Helper: Synchronous & robust MediaSession updater to ensure immediate notification bar / lock-screen sync
@@ -5806,6 +5713,9 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
         track.title || 'Unknown Track',
         track.artist || track.channel || cmsConfig?.branding?.siteName || "Loopra Artist"
       );
+      const cleanAlbum = (track.album && typeof track.album === 'string' && track.album.trim())
+        ? track.album.trim().replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+        : "Loopra";
 
       // 1. Android Native Background Audio Service / System Notification bridge sync
       if (window.LoopraAndroid) {
@@ -5827,13 +5737,12 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
         navigator.mediaSession.metadata = new MediaMetadata({
           title: cleanTitle,
           artist: cleanArtist,
-          album: track.album || "Loopra",
+          album: cleanAlbum,
           artwork: cleanArtworkList
         });
 
-        navigator.mediaSession.playbackState = playingState ? 'playing' : 'paused';
-
-        syncMediaSessionPositionState(currentTimeRef.current, durationRef.current, playingState ? 1.0 : 0.0);
+        syncMediaSessionPlaybackState(playingState, true);
+        syncMediaSessionPositionState(currentTimeRef.current, durationRef.current, 1.0);
       }
     } catch (err) {
       console.warn('[MediaSession] Error updating immediate metadata:', err);
@@ -5867,11 +5776,114 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
     }
   }, [isPlaying]);
 
-  // MediaSession API Integration & Page Visibility lifecycle for background playback (Desktop & Android)
-  useEffect(() => {
-    if (typeof window === 'undefined' || !('mediaSession' in navigator) || !currentSong) return;
+  // Stable action handler refs to prevent stale closures and frequent re-registration
+  const handleMediaPlayRef = useRef(null);
+  const handleMediaPauseRef = useRef(null);
+  const handleMediaPrevTrackRef = useRef(null);
+  const handleMediaNextTrackRef = useRef(null);
+  const handleMediaSeekToRef = useRef(null);
+  const handleMediaSeekBackwardRef = useRef(null);
+  const handleMediaSeekForwardRef = useRef(null);
+  const handleMediaStopRef = useRef(null);
 
-    updateMediaSessionImmediate(currentSong, isPlaying);
+  handleMediaPlayRef.current = () => {
+    isUserPausedRef.current = false;
+    userIntentPlayingRef.current = true;
+    startPwaAudioWakeLock();
+    if (silentAudioRef.current) {
+      try { silentAudioRef.current.volume = 0.01; } catch (_) {}
+      silentAudioRef.current.play().catch(() => {});
+    }
+    if (currentSongRef.current?.isOffline && offlineAudioRef.current) {
+      try { offlineAudioRef.current.play().catch(() => {}); } catch (_) {}
+    } else if (currentSongRef.current?.isRadio && radioAudioRef.current) {
+      try { radioAudioRef.current.play().catch(() => {}); } catch (_) {}
+    } else if (playerRef.current && typeof playerRef.current.playVideo === 'function') {
+      try {
+        const p = playerRef.current.playVideo();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch (_) {}
+    } else if (!currentSongRef.current && queue && queue.length > 0) {
+      playSong(queue[0]);
+      return;
+    }
+    setIsPlaying(true);
+    syncMediaSessionPlaybackState(true, Boolean(currentSongRef.current));
+    syncMediaSessionPositionState(currentTimeRef.current, durationRef.current, 1.0);
+  };
+
+  handleMediaPauseRef.current = () => {
+    isUserPausedRef.current = true;
+    userIntentPlayingRef.current = false;
+    stopPwaAudioWakeLock();
+    if (autoResumeTimerRef.current) {
+      clearTimeout(autoResumeTimerRef.current);
+      autoResumeTimerRef.current = null;
+    }
+    if (currentSongRef.current?.isOffline && offlineAudioRef.current) {
+      try { offlineAudioRef.current.pause(); } catch (_) {}
+    } else if (currentSongRef.current?.isRadio && radioAudioRef.current) {
+      try { radioAudioRef.current.pause(); } catch (_) {}
+    } else if (playerRef.current && typeof playerRef.current.pauseVideo === 'function') {
+      try { playerRef.current.pauseVideo(); } catch (_) {}
+    }
+    if (silentAudioRef.current) {
+      try { silentAudioRef.current.pause(); } catch (_) {}
+    }
+    setIsPlaying(false);
+    syncMediaSessionPlaybackState(false, Boolean(currentSongRef.current));
+    syncMediaSessionPositionState(currentTimeRef.current, durationRef.current, 1.0);
+  };
+
+  handleMediaPrevTrackRef.current = () => {
+    if (handlePrevSongRef.current) {
+      handlePrevSongRef.current();
+    } else {
+      handlePrevSong?.();
+    }
+  };
+
+  handleMediaNextTrackRef.current = () => {
+    if (handleNextSongRef.current) {
+      handleNextSongRef.current();
+    } else {
+      handleNextSong?.();
+    }
+  };
+
+  handleMediaSeekToRef.current = (details) => {
+    if (details && typeof details.seekTime === 'number' && !isNaN(details.seekTime)) {
+      const target = Math.max(0, details.seekTime);
+      handleSeek(target);
+      syncMediaSessionPositionState(target, durationRef.current, isPlayingRef.current ? 1.0 : 1.0);
+    }
+  };
+
+  handleMediaSeekBackwardRef.current = (details) => {
+    const skipTime = details?.seekOffset || 10;
+    const cur = currentTimeRef.current || 0;
+    const target = Math.max(0, cur - skipTime);
+    handleSeek(target);
+    syncMediaSessionPositionState(target, durationRef.current, isPlayingRef.current ? 1.0 : 1.0);
+  };
+
+  handleMediaSeekForwardRef.current = (details) => {
+    const skipTime = details?.seekOffset || 10;
+    const cur = currentTimeRef.current || 0;
+    const dur = durationRef.current || 999999;
+    const target = Math.min(dur, cur + skipTime);
+    handleSeek(target);
+    syncMediaSessionPositionState(target, durationRef.current, isPlayingRef.current ? 1.0 : 1.0);
+  };
+
+  handleMediaStopRef.current = () => {
+    handleMediaPauseRef.current?.();
+    syncMediaSessionPlaybackState(false, false);
+  };
+
+  // Register MediaSession action handlers (play, pause, previoustrack, nexttrack, seekto)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('mediaSession' in navigator)) return;
 
     const safeSetAction = (action, handler) => {
       try {
@@ -5879,97 +5891,145 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
       } catch (_) {}
     };
 
-    // Standard playback actions
-    safeSetAction('play', () => {
-      isUserPausedRef.current = false;
-      userIntentPlayingRef.current = true;
-      startPwaAudioWakeLock();
-      if (silentAudioRef.current) {
-        try { silentAudioRef.current.volume = 0.01; } catch (_) {}
-        silentAudioRef.current.play().catch(() => {});
-      }
-      try {
-        const p = playerRef.current?.playVideo?.();
-        if (p && typeof p.catch === 'function') p.catch(() => {});
-      } catch (e) {}
-      setIsPlaying(true);
-      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
-      syncMediaSessionPositionState(currentTimeRef.current, durationRef.current, 1.0);
-    });
-
-    safeSetAction('pause', () => {
-      isUserPausedRef.current = true;
-      userIntentPlayingRef.current = false;
-      stopPwaAudioWakeLock();
-      if (autoResumeTimerRef.current) {
-        clearTimeout(autoResumeTimerRef.current);
-        autoResumeTimerRef.current = null;
-      }
-      if (isPlayerReadyRef.current || playerRef.current?.isOffline || playerRef.current?.isRadio) {
-        playerRef.current?.pauseVideo?.();
-      }
-      if (silentAudioRef.current) silentAudioRef.current.pause();
-      setIsPlaying(false);
-      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
-      syncMediaSessionPositionState(currentTimeRef.current, durationRef.current, 0.0);
-    });
-
-    safeSetAction('previoustrack', () => {
-      handlePrevSong?.();
-    });
-
-    safeSetAction('nexttrack', () => {
-      handleNextSong?.();
-    });
-
-    safeSetAction('seekto', (details) => {
-      if (details.seekTime !== undefined && !isNaN(details.seekTime)) {
-        handleSeek(details.seekTime);
-        syncMediaSessionPositionState(details.seekTime, durationRef.current, isPlaying ? 1.0 : 0.0);
-      }
-    });
-
-    safeSetAction('seekbackward', (details) => {
-      const skipTime = details?.seekOffset || 10;
-      const cur = currentTimeRef.current || 0;
-      const target = Math.max(0, cur - skipTime);
-      handleSeek(target);
-      syncMediaSessionPositionState(target, durationRef.current, isPlaying ? 1.0 : 0.0);
-    });
-
-    safeSetAction('seekforward', (details) => {
-      const skipTime = details?.seekOffset || 10;
-      const cur = currentTimeRef.current || 0;
-      const dur = durationRef.current || 999999;
-      const target = Math.min(dur, cur + skipTime);
-      handleSeek(target);
-      syncMediaSessionPositionState(target, durationRef.current, isPlaying ? 1.0 : 0.0);
-    });
-
-    safeSetAction('stop', () => {
-      isUserPausedRef.current = true;
-      userIntentPlayingRef.current = false;
-      stopPwaAudioWakeLock();
-      playerRef.current?.pauseVideo?.();
-      if (silentAudioRef.current) silentAudioRef.current.pause();
-      setIsPlaying(false);
-      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'none';
-    });
-
-    // Optional like/favorite action for supported lock-screens / browsers
+    safeSetAction('play', () => handleMediaPlayRef.current?.());
+    safeSetAction('pause', () => handleMediaPauseRef.current?.());
+    safeSetAction('previoustrack', () => handleMediaPrevTrackRef.current?.());
+    safeSetAction('nexttrack', () => handleMediaNextTrackRef.current?.());
+    safeSetAction('seekto', (details) => handleMediaSeekToRef.current?.(details));
+    safeSetAction('seekbackward', (details) => handleMediaSeekBackwardRef.current?.(details));
+    safeSetAction('seekforward', (details) => handleMediaSeekForwardRef.current?.(details));
+    safeSetAction('stop', () => handleMediaStopRef.current?.());
     safeSetAction('like', () => {
-      if (currentSong) {
-        toggleLikeRef.current?.(currentSong);
+      if (currentSongRef.current) {
+        toggleLikeRef.current?.(currentSongRef.current);
       }
     });
 
-    // Ensure notification bar displays playbackState accurately on playback change
-    if ('mediaSession' in navigator) {
-      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+    return () => {
+      ['play', 'pause', 'previoustrack', 'nexttrack', 'seekto', 'seekbackward', 'seekforward', 'stop', 'like'].forEach((action) => {
+        try {
+          navigator.mediaSession.setActionHandler(action, null);
+        } catch (_) {}
+      });
+    };
+  }, []);
+
+  const mediaSessionTrackKeyRef = useRef(null);
+
+  // Sync Clean Metadata & Verified Matching Artwork on every track change
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('mediaSession' in navigator)) return;
+
+    if (!currentSong) {
+      mediaSessionTrackKeyRef.current = null;
+      syncMediaSessionPlaybackState(false, false);
+      try {
+        navigator.mediaSession.metadata = null;
+      } catch (_) {}
+      return;
     }
 
-    syncMediaSessionPositionState(currentTimeRef.current, durationRef.current, isPlaying ? 1.0 : 0.0);
-  }, [currentSong, isPlaying, handlePrevSong, handleNextSong, handleSeek, updateMediaSessionImmediate, syncMediaSessionPositionState, startPwaAudioWakeLock, stopPwaAudioWakeLock]);
+    const trackKey = currentSong.id || currentSong.videoId || currentSong.title;
+    mediaSessionTrackKeyRef.current = trackKey;
+
+    // 1. Sanitize track title, artist, and album
+    const { title: cleanTitle, artist: cleanArtist } = sanitizeTrackMetadata(
+      currentSong.title || 'Unknown Track',
+      currentSong.artist || currentSong.channel || cmsConfig?.branding?.siteName || "Loopra Artist"
+    );
+    const cleanAlbum = (currentSong.album && typeof currentSong.album === 'string' && currentSong.album.trim())
+      ? currentSong.album.trim().replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+      : "Loopra";
+
+    // 2. Verified matching artwork strictly matching current track (never mismatched)
+    const cleanArtworkList = getCleanMediaSessionArtwork(currentSong);
+
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: cleanTitle,
+        artist: cleanArtist,
+        album: cleanAlbum,
+        artwork: cleanArtworkList
+      });
+    } catch (e) {
+      console.warn('[MediaSession] Failed to set MediaMetadata:', e);
+    }
+
+    // 3. Android Native Background Audio Service / System Notification bridge sync
+    if (window.LoopraAndroid) {
+      try {
+        if (typeof window.LoopraAndroid.updateTrackInfo === 'function') {
+          window.LoopraAndroid.updateTrackInfo(cleanTitle, cleanArtist, Boolean(isPlayingRef.current));
+        } else if (typeof window.LoopraAndroid.setPlaybackState === 'function') {
+          window.LoopraAndroid.setPlaybackState(Boolean(isPlayingRef.current));
+        }
+      } catch (e) {
+        console.warn('[LoopraAndroid] Bridge sync error:', e);
+      }
+    }
+
+    // 4. Update playbackState & positionState on track change
+    syncMediaSessionPlaybackState(isPlayingRef.current, true);
+    syncMediaSessionPositionState(currentTimeRef.current || 0, durationRef.current || 0, 1.0);
+
+    // 5. Asynchronous live verification to guarantee non-404 matching artwork
+    const candidateArtworkUrl = cleanArtworkList[cleanArtworkList.length - 1]?.src;
+    const origin = window.location.origin;
+    const fallbackLogoUrl = `${origin}/loopra-logo.png`;
+
+    if (candidateArtworkUrl && candidateArtworkUrl !== fallbackLogoUrl) {
+      validateThumbnailImage(candidateArtworkUrl).then((isValid) => {
+        // Race condition guard: ignore if track changed while image was loading
+        if (mediaSessionTrackKeyRef.current !== trackKey) return;
+
+        if (!isValid) {
+          console.warn('[MediaSession] Candidate artwork failed verification. Falling back to verified artwork:', candidateArtworkUrl);
+          const vidId = extractTrackVideoId(currentSong);
+          // If hqdefault failed on YouTube, attempt mqdefault before logo fallback
+          if (vidId && candidateArtworkUrl.includes('/hqdefault.jpg')) {
+            const mqUrl = `https://i.ytimg.com/vi/${vidId}/mqdefault.jpg`;
+            validateThumbnailImage(mqUrl).then((mqValid) => {
+              if (mediaSessionTrackKeyRef.current !== trackKey) return;
+              const finalArtworkList = getCleanMediaSessionArtwork(currentSong, mqValid ? mqUrl : fallbackLogoUrl);
+              try {
+                navigator.mediaSession.metadata = new MediaMetadata({
+                  title: cleanTitle,
+                  artist: cleanArtist,
+                  album: cleanAlbum,
+                  artwork: finalArtworkList
+                });
+              } catch (_) {}
+            });
+            return;
+          }
+
+          const fallbackArtworkList = getCleanMediaSessionArtwork(null, fallbackLogoUrl);
+          try {
+            navigator.mediaSession.metadata = new MediaMetadata({
+              title: cleanTitle,
+              artist: cleanArtist,
+              album: cleanAlbum,
+              artwork: fallbackArtworkList
+            });
+          } catch (_) {}
+        }
+      }).catch(() => {});
+    }
+  }, [currentSong, cmsConfig, syncMediaSessionPositionState]);
+
+  // Keep playbackState & positionState strictly in sync whenever playback starts or pauses
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('mediaSession' in navigator) || !currentSong) return;
+
+    syncMediaSessionPlaybackState(isPlaying, true);
+    syncMediaSessionPositionState(currentTimeRef.current, durationRef.current, 1.0);
+
+    if (window.LoopraAndroid && typeof window.LoopraAndroid.setPlaybackState === 'function') {
+      try {
+        window.LoopraAndroid.setPlaybackState(Boolean(isPlaying));
+      } catch (_) {}
+    }
+  }, [isPlaying, currentSong, syncMediaSessionPositionState]);
 
   // Periodic MediaSession live progress / seekbar sync: every 1s during active playback
   // Ensures Android 13+ MediaStyle live progress / squiggly seekbar and timestamps stay accurate
@@ -8918,6 +8978,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
       <div className="h-[100dvh] bg-neutral-950 text-neutral-100 font-sans antialiased relative overflow-hidden">
         {showSplashScreen && (
           <AppSplashScreen
+            durationSeconds={SPLASH_DURATION_SECONDS}
             isAppReady={isAppInitialized}
             onFinished={handleSplashFinished}
             branding={cmsConfig?.branding}
@@ -9063,17 +9124,18 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
   };
 
   return (
-    <div className="h-[100dvh] bg-neutral-950 text-neutral-100 font-sans flex flex-col antialiased selection:bg-amber-500 selection:text-white relative overflow-hidden">
-      <Suspense fallback={null}>
-      {/* Premium 3D Infinity Startup Splash Screen */}
+    <div className="h-[100dvh] bg-[#09090b] text-neutral-100 font-sans flex flex-col antialiased selection:bg-amber-500 selection:text-white relative overflow-hidden">
+      {/* Starting React Splash Screen Overlay (Configurable duration in seconds) */}
       {showSplashScreen && (
         <AppSplashScreen
+          durationSeconds={SPLASH_DURATION_SECONDS}
           isAppReady={isAppInitialized}
           onFinished={handleSplashFinished}
           branding={cmsConfig?.branding}
         />
       )}
 
+      <Suspense fallback={<RouteLoadingSkeleton isFullscreen={true} />}>
       {/* Admin Maintenance Bypass Banner */}
       {isMaintenanceActive && isAdmin && (
         <div className="fixed top-0 left-0 right-0 z-[90] bg-amber-500/20 backdrop-blur-md border-b border-amber-500/40 px-4 py-2 flex items-center justify-between text-xs text-amber-200 font-medium shadow-lg">
@@ -9096,7 +9158,10 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
         </div>
       )}
 
-      <StudioLoungeAtmosphere isPlaying={isPlaying} theme={cmsConfig?.theme} />
+      {/* Non-blocking background atmosphere scene */}
+      <Suspense fallback={null}>
+        <StudioLoungeAtmosphere isPlaying={isPlaying} theme={cmsConfig?.theme} />
+      </Suspense>
       
       <link rel="preconnect" href="https://i.ytimg.com" />
       <link rel="preconnect" href="https://www.youtube.com" />
@@ -10224,6 +10289,8 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                 </div>
               )}
 
+              {/* Localized Route Suspense with Clean Loopra Dark Skeleton (#09090b) to prevent page flash */}
+              <Suspense fallback={<RouteLoadingSkeleton isFullscreen={activeTab === 'admin' || activeTab === 'relax' || activeTab === 'dj-club'} />}>
         {activeTab === 'artist' && (
           <div key={`page-artist-${selectedArtistId}`} className="page-transition w-full min-w-0 px-2 sm:px-4 md:px-8 pt-0.5 md:pt-2">
             <ArtistProfileView
@@ -10414,18 +10481,24 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
               <div className="relative z-10 flex flex-col lg:flex-row items-center justify-between gap-4 sm:gap-6 lg:gap-8 w-full min-w-0">
                 {/* 3D Turntable Platter */}
                 <div className="flex flex-col items-center justify-center shrink-0 w-full lg:w-auto">
-                  <Turntable3D 
-                    currentSong={currentSong || (trendingSongs?.[0] || TRENDING_SONGS[0])}
-                    isPlaying={isPlaying}
-                    onTogglePlay={currentSong ? togglePlayPause : () => handlePlayTrending((trendingSongs?.[0] || TRENDING_SONGS[0]).title, (trendingSongs?.[0] || TRENDING_SONGS[0]), trendingSongs)}
-                    size="compact"
-                  />
-                  <AudioSpectrumVisualizer 
-                    isPlaying={isPlaying} 
-                    barCount={32}
-                    height={32}
-                    className="w-full max-w-[190px] min-[360px]:max-w-[220px] sm:max-w-xs mt-2 sm:mt-3"
-                  />
+                  <Suspense fallback={
+                    <div className="w-[180px] h-[180px] sm:w-[220px] sm:h-[220px] rounded-full bg-neutral-900/60 border border-neutral-800/80 flex items-center justify-center animate-pulse">
+                      <div className="w-16 h-16 rounded-full bg-neutral-800/80 border border-amber-500/20" />
+                    </div>
+                  }>
+                    <Turntable3D 
+                      currentSong={currentSong || (trendingSongs?.[0] || TRENDING_SONGS[0])}
+                      isPlaying={isPlaying}
+                      onTogglePlay={currentSong ? togglePlayPause : () => handlePlayTrending((trendingSongs?.[0] || TRENDING_SONGS[0]).title, (trendingSongs?.[0] || TRENDING_SONGS[0]), trendingSongs)}
+                      size="compact"
+                    />
+                    <AudioSpectrumVisualizer 
+                      isPlaying={isPlaying} 
+                      barCount={32}
+                      height={32}
+                      className="w-full max-w-[190px] min-[360px]:max-w-[220px] sm:max-w-xs mt-2 sm:mt-3"
+                    />
+                  </Suspense>
                 </div>
 
                 {/* Lounge Info & Tactile Controls */}
@@ -10572,7 +10645,8 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
 
             {/* Gemini AI-Powered Personalized Recommendations Lounge */}
             {isUiVisible('section.aiForYou') && (
-              <PersonalizedRecommendationsSection
+              <Suspense fallback={<div className="h-48 rounded-xl bg-neutral-900/40 animate-pulse border border-neutral-800/60 my-6" />}>
+                <PersonalizedRecommendationsSection
                 backendUrl={BACKEND_URL}
                 authToken={authToken}
                 user={user}
@@ -10585,7 +10659,8 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                 showToast={showToast}
                 onTracksRendered={handlePersonalizedTracksRendered}
                 onArtistClick={handleArtistClick}
-              />
+                />
+              </Suspense>
             )}
 
             {/* Dynamic Homepage Sections from CMS Configuration */}
@@ -11410,69 +11485,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                                 <Icon name="list" className="w-7 h-7" />
                               </div>
                             )}
-                          </div>
-
-                          {/* Bottom Label */}
-                          <div className="relative z-10 text-left pt-1">
-                            <h3 className="font-extrabold text-white text-xs sm:text-sm truncate w-full group-hover:text-amber-300 transition">
-                              {pl.name}
-                            </h3>
-                            <p className="text-[10px] text-zinc-400 truncate">Tap to play & view</p>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </>
-              ) : (
-                /* Original V1 Playlist Grid Layout */
-                <>
-                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                    <h2 className="text-2xl font-display font-extrabold tracking-tight text-white">Your Playlists</h2>
-                  </div>
-                  
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4 mt-6">
-                    <div 
-                      onClick={openCreatePlaylistModal}
-                      className="p-4 rounded-2xl border border-dashed border-neutral-700 bg-neutral-900/30 hover:bg-neutral-800/50 active:scale-[0.98] cursor-pointer flex flex-col items-center justify-center gap-3 transition group text-center aspect-square"
-                    >
-                      <div className="w-16 h-16 rounded-2xl bg-neutral-800/50 group-hover:bg-amber-500/20 text-neutral-500 group-hover:text-amber-500 flex items-center justify-center transition">
-                        <Icon name="plus" className="w-8 h-8" />
-                      </div>
-                      <div>
-                        <h3 className="font-bold text-white text-sm truncate w-full">Create Playlist</h3>
-                        <p className="text-[10px] text-neutral-400 mt-0.5">New folder</p>
-                      </div>
-                    </div>
-                    {playlists.map(pl => (
-                      <div 
-                        key={pl.id} 
-                        onClick={() => {
-                          setSelectedPlaylistForView(pl);
-                          handleStationSelect('playlists', { id: pl.id });
                         }}
-                        className="relative p-4 rounded-2xl border bg-neutral-900/50 hover:bg-neutral-800 active:scale-[0.98] border-neutral-800 cursor-pointer flex flex-col items-center justify-center gap-3 transition group text-center aspect-square"
-                      >
-                        <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity z-10" onClick={(e) => e.stopPropagation()}>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleRenamePlaylist(pl.id);
-                            }}
-                            className="p-1 rounded-lg bg-neutral-800/90 hover:bg-amber-500/20 text-neutral-400 hover:text-amber-400 border border-neutral-700/60 transition"
-                            title="Rename Playlist"
-                            aria-label="Rename Playlist"
-                          >
-                            <Icon name="edit" className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeletePlaylist(pl.id);
-                            }}
-                            type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               handleDeletePlaylist(pl.id);
@@ -11898,6 +11911,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
             />
           </div>
         )}
+        </Suspense>
       </main>
     );
   })()}
@@ -11997,14 +12011,16 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
         </div>
       )}
 
-      <SimilarSongsModal
-        isOpen={Boolean(similarSongsTrack)}
-        onClose={() => setSimilarSongsTrack(null)}
-        track={similarSongsTrack}
-        onPlaySong={playSong}
-        onAddToQueue={addToQueue}
-        showToast={showToast}
-      />
+      <Suspense fallback={null}>
+        <SimilarSongsModal
+          isOpen={Boolean(similarSongsTrack)}
+          onClose={() => setSimilarSongsTrack(null)}
+          track={similarSongsTrack}
+          onPlaySong={playSong}
+          onAddToQueue={addToQueue}
+          showToast={showToast}
+        />
+      </Suspense>
 
       {isBottomPlayerVisible && (
         <footer 
@@ -12380,24 +12396,28 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                 {/* 1. 3D Illuminated Virtual Turntable Section */}
                 {isUiVisible('btn.turntable3D') && (
                   <div className="w-full flex items-center justify-center shrink min-h-0 pt-1 pb-1">
-                    <Turntable3D 
-                      currentSong={currentSong} 
-                      isPlaying={isPlaying} 
-                      onTogglePlay={togglePlayPause} 
-                      size="responsive"
-                    />
+                    <Suspense fallback={<div className="w-48 h-48 sm:w-56 sm:h-56 rounded-full bg-neutral-900/60 border border-neutral-800/80 animate-pulse mx-auto" />}>
+                      <Turntable3D 
+                        currentSong={currentSong} 
+                        isPlaying={isPlaying} 
+                        onTogglePlay={togglePlayPause} 
+                        size="responsive"
+                      />
+                    </Suspense>
                   </div>
                 )}
 
                 {/* 2. Animated Audio Spectrum Visualizer Section (Directly below vinyl, separated layout) */}
                 {isUiVisible('btn.spectrumVisualizer') && (
                   <div className="w-full flex items-center justify-center shrink-0 mb-4 sm:mb-5">
-                    <AudioSpectrumVisualizer 
-                      isPlaying={isPlaying} 
-                      barCount={28}
-                      height={24}
-                      className="w-full max-w-[200px] sm:max-w-xs" 
-                    />
+                    <Suspense fallback={<div className="w-40 h-6 bg-neutral-900/40 rounded-full animate-pulse mx-auto" />}>
+                      <AudioSpectrumVisualizer 
+                        isPlaying={isPlaying} 
+                        barCount={28}
+                        height={24}
+                        className="w-full max-w-[200px] sm:max-w-xs" 
+                      />
+                    </Suspense>
                   </div>
                 )}
 
@@ -12637,7 +12657,8 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                 </div>
 
                 {/* Suggested for You Section: Positioned below main player in normal vertical flow (accessible on scroll) */}
-                <SuggestedForYouSection
+                <Suspense fallback={<div className="w-full h-32 rounded-xl bg-neutral-900/40 animate-pulse border border-neutral-800/50 my-4" />}>
+                  <SuggestedForYouSection
                   currentSong={currentSong}
                   onPlaySong={playSong}
                   onAddToQueue={addToQueue}
@@ -12646,6 +12667,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                     currentSuggestionsRef.current = items;
                   }}
                 />
+                </Suspense>
               </div>
             ) : (
               <div className="text-neutral-500 text-lg flex flex-col items-center gap-3 py-16">
@@ -13301,6 +13323,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
       )}
 
       {/* Upgraded Feature Modals */}
+      <Suspense fallback={null}>
       {isCanvasOpen && (
         <LoopraCanvas
           isOpen={isCanvasOpen}
@@ -13732,6 +13755,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
         showToast={showToast}
       />
       )}
+      </Suspense>
 
       {/* Automatic 5-Minute Active Usage & Direct Rate/Review Modal */}
       <RatingPopupModal

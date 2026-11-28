@@ -1,6 +1,14 @@
 import React, { createContext, useContext, useState, useRef, useEffect, useCallback } from 'react';
 import { safeGet, safeSet, STORAGE_KEYS } from '../utils/storage';
 import { sanitizeErrorMessage } from '../utils/errorHandler';
+import {
+  sanitizeTrackMetadata,
+  getCleanMediaSessionArtwork,
+  syncMediaSessionPosition,
+  syncMediaSessionPlaybackState,
+  extractTrackVideoId
+} from '../utils/mediaSessionManager';
+import { validateThumbnailImage } from '../utils/thumbnailValidator';
 
 const PlayerContext = createContext();
 
@@ -414,130 +422,201 @@ export const PlayerProvider = ({ children }) => {
     };
   }, [handleNext, handlePlaybackError]);
 
-  // MediaSession API Integration for background playback & lockscreen controls
+  // Stable action handler refs to prevent stale closures and avoid re-registering handlers on every render
+  const handleMediaPlayRef = useRef(null);
+  const handleMediaPauseRef = useRef(null);
+  const handleMediaPrevTrackRef = useRef(null);
+  const handleMediaNextTrackRef = useRef(null);
+  const handleMediaSeekToRef = useRef(null);
+  const handleMediaSeekBackwardRef = useRef(null);
+  const handleMediaSeekForwardRef = useRef(null);
+
+  const syncPlayerPosition = useCallback(() => {
+    if (typeof window === 'undefined' || !('mediaSession' in navigator)) return;
+    if (typeof navigator.mediaSession.setPositionState === 'function' && audioRef.current) {
+      const duration = audioRef.current.duration;
+      const curTime = audioRef.current.currentTime;
+      syncMediaSessionPosition(curTime, duration, audioRef.current.playbackRate || 1.0);
+    }
+  }, []);
+
+  handleMediaPlayRef.current = () => {
+    initAudioContext();
+    audioRef.current.play().catch(handlePlaybackError);
+    setIsPlaying(true);
+    syncMediaSessionPlaybackState(true, Boolean(currentTrack));
+    syncPlayerPosition();
+  };
+
+  handleMediaPauseRef.current = () => {
+    audioRef.current.pause();
+    setIsPlaying(false);
+    syncMediaSessionPlaybackState(false, Boolean(currentTrack));
+    syncPlayerPosition();
+  };
+
+  handleMediaPrevTrackRef.current = () => {
+    handlePrevious?.();
+  };
+
+  handleMediaNextTrackRef.current = () => {
+    handleNext?.();
+  };
+
+  handleMediaSeekToRef.current = (details) => {
+    if (details && typeof details.seekTime === 'number' && audioRef.current && !isNaN(details.seekTime)) {
+      const target = Math.max(0, details.seekTime);
+      audioRef.current.currentTime = target;
+      syncMediaSessionPosition(target, audioRef.current.duration, audioRef.current.playbackRate || 1.0);
+    }
+  };
+
+  handleMediaSeekBackwardRef.current = (details) => {
+    if (audioRef.current) {
+      const skip = details?.seekOffset || 10;
+      const target = Math.max(0, audioRef.current.currentTime - skip);
+      audioRef.current.currentTime = target;
+      syncMediaSessionPosition(target, audioRef.current.duration, audioRef.current.playbackRate || 1.0);
+    }
+  };
+
+  handleMediaSeekForwardRef.current = (details) => {
+    if (audioRef.current) {
+      const skip = details?.seekOffset || 10;
+      const dur = audioRef.current.duration || 999999;
+      const target = Math.min(dur, audioRef.current.currentTime + skip);
+      audioRef.current.currentTime = target;
+      syncMediaSessionPosition(target, audioRef.current.duration, audioRef.current.playbackRate || 1.0);
+    }
+  };
+
+  // Register MediaSession action handlers (play, pause, previoustrack, nexttrack, seekto)
   useEffect(() => {
-    if (!currentTrack || typeof window === 'undefined' || !('mediaSession' in navigator)) return;
+    if (typeof window === 'undefined' || !('mediaSession' in navigator)) return;
+
+    const safeSetAction = (action, handler) => {
+      try {
+        navigator.mediaSession.setActionHandler(action, handler);
+      } catch (_) {}
+    };
+
+    safeSetAction('play', () => handleMediaPlayRef.current?.());
+    safeSetAction('pause', () => handleMediaPauseRef.current?.());
+    safeSetAction('previoustrack', () => handleMediaPrevTrackRef.current?.());
+    safeSetAction('nexttrack', () => handleMediaNextTrackRef.current?.());
+    safeSetAction('seekto', (details) => handleMediaSeekToRef.current?.(details));
+    safeSetAction('seekbackward', (details) => handleMediaSeekBackwardRef.current?.(details));
+    safeSetAction('seekforward', (details) => handleMediaSeekForwardRef.current?.(details));
+
+    return () => {
+      ['play', 'pause', 'previoustrack', 'nexttrack', 'seekto', 'seekbackward', 'seekforward'].forEach((action) => {
+        try {
+          navigator.mediaSession.setActionHandler(action, null);
+        } catch (_) {}
+      });
+    };
+  }, []);
+
+  const mediaSessionTrackKeyRef = useRef(null);
+
+  // Sync Clean Metadata & Verified Matching Artwork on every track change
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('mediaSession' in navigator)) return;
+
+    if (!currentTrack) {
+      mediaSessionTrackKeyRef.current = null;
+      syncMediaSessionPlaybackState(false, false);
+      try {
+        navigator.mediaSession.metadata = null;
+      } catch (_) {}
+      return;
+    }
+
+    const trackKey = currentTrack.id || currentTrack.videoId || currentTrack.title;
+    mediaSessionTrackKeyRef.current = trackKey;
 
     try {
-      const artworkSrc = currentTrack.coverArt || currentTrack.albumArt || currentTrack.image || currentTrack.thumbnail || '/loopra-logo.png';
-      const formattedArtwork = artworkSrc.startsWith('http') || artworkSrc.startsWith('blob:') || artworkSrc.startsWith('data:')
-        ? artworkSrc
-        : `${window.location.origin}${artworkSrc.startsWith('/') ? '' : '/'}${artworkSrc}`;
+      const { title: cleanTitle, artist: cleanArtist } = sanitizeTrackMetadata(
+        currentTrack.title || 'Unknown Track',
+        currentTrack.artist || currentTrack.channel || 'Loopra Artist'
+      );
+      const cleanAlbum = (currentTrack.album && typeof currentTrack.album === 'string' && currentTrack.album.trim())
+        ? currentTrack.album.trim()
+        : 'Loopra';
 
-      const mimeType = formattedArtwork.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+      const cleanArtworkList = getCleanMediaSessionArtwork(currentTrack);
 
       navigator.mediaSession.metadata = new MediaMetadata({
-        title: currentTrack.title || 'Unknown Track',
-        artist: currentTrack.artist || currentTrack.channel || 'Loopra Artist',
-        album: currentTrack.album || 'Loopra',
-        artwork: [
-          { src: formattedArtwork, sizes: '96x96', type: mimeType },
-          { src: formattedArtwork, sizes: '192x192', type: mimeType },
-          { src: formattedArtwork, sizes: '256x256', type: mimeType },
-          { src: formattedArtwork, sizes: '512x512', type: mimeType }
-        ]
+        title: cleanTitle,
+        artist: cleanArtist,
+        album: cleanAlbum,
+        artwork: cleanArtworkList
       });
 
-      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+      syncMediaSessionPlaybackState(isPlaying, true);
+      syncPlayerPosition();
 
-      const syncPosition = () => {
-        if (typeof navigator.mediaSession.setPositionState === 'function' && audioRef.current) {
-          const duration = audioRef.current.duration;
-          const curTime = audioRef.current.currentTime;
-          if (duration > 0 && isFinite(duration) && isFinite(curTime)) {
+      // Async live verification of candidate artwork against 404/broken placeholders
+      const candidateArtworkUrl = cleanArtworkList[cleanArtworkList.length - 1]?.src;
+      const origin = window.location.origin;
+      const fallbackLogoUrl = `${origin}/loopra-logo.png`;
+
+      if (candidateArtworkUrl && candidateArtworkUrl !== fallbackLogoUrl) {
+        validateThumbnailImage(candidateArtworkUrl).then((isValid) => {
+          if (mediaSessionTrackKeyRef.current !== trackKey) return;
+          if (!isValid) {
+            const vidId = extractTrackVideoId(currentTrack);
+            if (vidId && candidateArtworkUrl.includes('/hqdefault.jpg')) {
+              const mqUrl = `https://i.ytimg.com/vi/${vidId}/mqdefault.jpg`;
+              validateThumbnailImage(mqUrl).then((mqValid) => {
+                if (mediaSessionTrackKeyRef.current !== trackKey) return;
+                const finalArtworkList = getCleanMediaSessionArtwork(currentTrack, mqValid ? mqUrl : fallbackLogoUrl);
+                try {
+                  navigator.mediaSession.metadata = new MediaMetadata({
+                    title: cleanTitle,
+                    artist: cleanArtist,
+                    album: cleanAlbum,
+                    artwork: finalArtworkList
+                  });
+                } catch (_) {}
+              });
+              return;
+            }
+
+            const fallbackArtworkList = getCleanMediaSessionArtwork(null, fallbackLogoUrl);
             try {
-              navigator.mediaSession.setPositionState({
-                duration: Math.max(0, duration),
-                playbackRate: audioRef.current.playbackRate || 1.0,
-                position: Math.min(duration, Math.max(0, curTime))
+              navigator.mediaSession.metadata = new MediaMetadata({
+                title: cleanTitle,
+                artist: cleanArtist,
+                album: cleanAlbum,
+                artwork: fallbackArtworkList
               });
             } catch (_) {}
           }
-        }
-      };
-
-      syncPosition();
-
-      const safeSetAction = (action, handler) => {
-        try {
-          navigator.mediaSession.setActionHandler(action, handler);
-        } catch (_) {}
-      };
-
-      // Bind playback handlers to OS media notification controls
-      safeSetAction('play', () => {
-        initAudioContext();
-        audioRef.current.play().catch(handlePlaybackError);
-        setIsPlaying(true);
-        if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
-        syncPosition();
-      });
-
-      safeSetAction('pause', () => {
-        audioRef.current.pause();
-        setIsPlaying(false);
-        if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
-        syncPosition();
-      });
-
-      safeSetAction('previoustrack', () => {
-        handlePrevious?.();
-      });
-
-      safeSetAction('nexttrack', () => {
-        handleNext?.();
-      });
-
-      safeSetAction('seekto', (details) => {
-        if (details.seekTime !== undefined && audioRef.current && !isNaN(details.seekTime)) {
-          audioRef.current.currentTime = details.seekTime;
-          syncPosition();
-        }
-      });
-
-      safeSetAction('seekbackward', (details) => {
-        if (audioRef.current) {
-          const skip = details?.seekOffset || 10;
-          audioRef.current.currentTime = Math.max(0, audioRef.current.currentTime - skip);
-          syncPosition();
-        }
-      });
-
-      safeSetAction('seekforward', (details) => {
-        if (audioRef.current) {
-          const skip = details?.seekOffset || 10;
-          const dur = audioRef.current.duration || 999999;
-          audioRef.current.currentTime = Math.min(dur, audioRef.current.currentTime + skip);
-          syncPosition();
-        }
-      });
+        }).catch(() => {});
+      }
     } catch (err) {
       console.warn('[PlayerContext] MediaSession initialization error:', err);
     }
-  }, [currentTrack, isPlaying, handleNext, handlePrevious, handlePlaybackError]);
+  }, [currentTrack, syncPlayerPosition]);
+
+  // Keep playbackState & positionState strictly in sync when play/pause state changes
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('mediaSession' in navigator) || !currentTrack) return;
+    syncMediaSessionPlaybackState(isPlaying, true);
+    syncPlayerPosition();
+  }, [isPlaying, currentTrack, syncPlayerPosition]);
 
   // Periodic MediaSession position state sync during active playback in PlayerContext
   useEffect(() => {
     if (typeof window === 'undefined' || !('mediaSession' in navigator) || !isPlaying || !currentTrack) return;
 
     const intervalId = setInterval(() => {
-      if (typeof navigator.mediaSession.setPositionState === 'function' && audioRef.current) {
-        const duration = audioRef.current.duration;
-        const curTime = audioRef.current.currentTime;
-        if (duration > 0 && isFinite(duration) && isFinite(curTime)) {
-          try {
-            navigator.mediaSession.setPositionState({
-              duration: Math.max(0, duration),
-              playbackRate: audioRef.current.playbackRate || 1.0,
-              position: Math.min(duration, Math.max(0, curTime))
-            });
-          } catch (_) {}
-        }
-      }
+      syncPlayerPosition();
     }, 1000);
 
     return () => clearInterval(intervalId);
-  }, [isPlaying, currentTrack]);
+  }, [isPlaying, currentTrack, syncPlayerPosition]);
 
   return (
     <PlayerContext.Provider
