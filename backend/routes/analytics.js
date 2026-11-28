@@ -264,9 +264,25 @@ router.post('/website-session-end', authenticateToken, async (req, res) => {
   }
 });
 
+function calculateDistanceMeters(lat1, lon1, lat2, lon2) {
+  const R = 6371e3; // Earth radius in meters
+  const phi1 = (lat1 * Math.PI) / 180;
+  const phi2 = (lat2 * Math.PI) / 180;
+  const deltaPhi = ((lat2 - lat1) * Math.PI) / 180;
+  const deltaLambda = ((lon2 - lon1) * Math.PI) / 180;
+
+  const a =
+    Math.sin(deltaPhi / 2) * Math.sin(deltaPhi / 2) +
+    Math.cos(phi1) * Math.cos(phi2) * Math.sin(deltaLambda / 2) * Math.sin(deltaLambda / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+
+  return R * c;
+}
+
 /**
  * 11. POST /api/analytics/location
  * Stores user-consented geolocation + reverse-geocoded regional metadata.
+ * Deduplicates nearby reads (<= 300m within 15 mins) and caps stored entries at 20 per user.
  */
 router.post('/location', async (req, res) => {
   try {
@@ -308,6 +324,55 @@ router.post('/location', async (req, res) => {
       } catch (_) {}
     }
 
+    const ownerQuery = userId
+      ? { userId }
+      : (sessionId ? { sessionId: String(sessionId).slice(0, 128) } : null);
+
+    // 1. Deduplication: Check if user's latest location is within <= 300m and recorded within <= 15 minutes
+    if (ownerQuery) {
+      const recentEntry = await UserLocation.findOne(ownerQuery).sort({ createdAt: -1 });
+      if (recentEntry) {
+        const lastTimestamp = new Date(recentEntry.lastSeenAt || recentEntry.updatedAt || recentEntry.createdAt).getTime();
+        const elapsedMs = Date.now() - lastTimestamp;
+        const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
+
+        if (elapsedMs <= FIFTEEN_MINUTES_MS) {
+          const distMeters = calculateDistanceMeters(recentEntry.latitude, recentEntry.longitude, lat, lng);
+          if (distMeters <= 300) {
+            // Nearby and within 15-minute window: update timestamp/lastSeenAt and accuracy instead of creating duplicate
+            recentEntry.lastSeenAt = new Date();
+            recentEntry.seenCount = (recentEntry.seenCount || 1) + 1;
+            if (Number.isFinite(Number(accuracyMeters))) {
+              if (recentEntry.accuracyMeters == null || Number(accuracyMeters) < recentEntry.accuracyMeters) {
+                recentEntry.accuracyMeters = Number(accuracyMeters);
+              }
+            }
+            if (!recentEntry.city && city) recentEntry.city = String(city).trim().slice(0, 120);
+            if (!recentEntry.district && district) recentEntry.district = String(district).trim().slice(0, 120);
+            if (!recentEntry.state && state) recentEntry.state = String(state).trim().slice(0, 120);
+
+            await recentEntry.save();
+
+            // Broadcast real-time update to Admin Dashboard via Socket.io
+            try {
+              const io = req.app.get('io');
+              if (io) {
+                const populatedLoc = {
+                  ...recentEntry.toObject(),
+                  userId: userDoc || null
+                };
+                io.to('admin_room').emit('location:recorded', { location: populatedLoc, deduplicated: true });
+                io.emit('location:recorded', { location: populatedLoc, deduplicated: true });
+              }
+            } catch (_) {}
+
+            return res.json({ success: true, location: recentEntry, deduplicated: true });
+          }
+        }
+      }
+    }
+
+    // 2. Insert fresh entry when location changed (> 300m), past window (> 15m), or first read
     const doc = await UserLocation.create({
       userId,
       sessionId: sessionId ? String(sessionId).slice(0, 128) : null,
@@ -321,8 +386,24 @@ router.post('/location', async (req, res) => {
       subregion: String(subregion || '').trim().slice(0, 120),
       formattedAddress: String(formattedAddress || '').trim().slice(0, 300),
       consentGiven: true,
-      source: 'browser_geolocation'
+      source: 'browser_geolocation',
+      lastSeenAt: new Date(),
+      seenCount: 1
     });
+
+    // 3. Enforce 20-entry cap per user/session: auto-drop oldest entries beyond 20
+    if (ownerQuery) {
+      const MAX_ENTRIES_PER_USER = 20;
+      const userEntries = await UserLocation.find(ownerQuery)
+        .select('_id')
+        .sort({ createdAt: -1 })
+        .lean();
+
+      if (userEntries.length > MAX_ENTRIES_PER_USER) {
+        const excessIds = userEntries.slice(MAX_ENTRIES_PER_USER).map(e => e._id);
+        await UserLocation.deleteMany({ _id: { $in: excessIds } });
+      }
+    }
 
     // Broadcast in real-time to Admin Dashboard via Socket.io
     try {
@@ -332,12 +413,12 @@ router.post('/location', async (req, res) => {
           ...doc.toObject(),
           userId: userDoc || null
         };
-        io.to('admin_room').emit('location:recorded', { location: populatedLoc });
-        io.emit('location:recorded', { location: populatedLoc });
+        io.to('admin_room').emit('location:recorded', { location: populatedLoc, deduplicated: false });
+        io.emit('location:recorded', { location: populatedLoc, deduplicated: false });
       }
     } catch (_) {}
 
-    return res.json({ success: true, location: doc });
+    return res.json({ success: true, location: doc, deduplicated: false });
   } catch (err) {
     console.error('[Analytics Location Error]:', err.message);
     return res.status(500).json({ success: false, error: 'Failed to save location' });

@@ -482,7 +482,7 @@ export default function AdminDashboard({
   );
 
   return (
-    <div className="min-h-screen bg-neutral-950 text-neutral-100 flex flex-col font-sans selection:bg-amber-500/30">
+    <div className="h-dvh overflow-hidden bg-neutral-950 text-neutral-100 flex flex-col font-sans selection:bg-amber-500/30">
       {/* Top Navbar */}
       <header
         style={{
@@ -533,16 +533,16 @@ export default function AdminDashboard({
           </div>
 
           {/* Center / Right: Quick Actions & User */}
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0 min-w-0">
             {/* Quick CMS Action Controls */}
             {isCmsWorkspace && (
-              <div className="flex items-center gap-1.5 sm:gap-2">
+              <div className="flex items-center gap-1 sm:gap-2">
                 <button
                   type="button"
                   disabled={isSavingDraft}
                   onClick={handleSaveDraft}
                   title={`Save Draft (${activeScope === 'global' ? 'Global' : activeScope === 'desktop' ? 'Desktop' : activeScope === 'mobile_web' ? 'Mobile Web' : 'Android App'})`}
-                  className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-neutral-200 text-xs font-semibold border border-neutral-700 transition cursor-pointer disabled:opacity-50 shrink-0"
+                  className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-neutral-200 text-[11px] sm:text-xs font-semibold border border-neutral-700 transition cursor-pointer disabled:opacity-50 shrink-0"
                 >
                   <Save className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
                   <span className="hidden sm:inline">{isSavingDraft ? 'Saving...' : 'Save Draft'}</span>
@@ -554,7 +554,7 @@ export default function AdminDashboard({
                   disabled={isPublishingLive}
                   onClick={() => handlePublishLive(`Published via topbar (${activeScope.toUpperCase()})`)}
                   title="Publish Live"
-                  className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-neutral-950 font-bold text-xs shadow-md shadow-amber-500/20 transition cursor-pointer disabled:opacity-50 shrink-0"
+                  className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-neutral-950 font-bold text-[11px] sm:text-xs shadow-md shadow-amber-500/20 transition cursor-pointer disabled:opacity-50 shrink-0"
                 >
                   <UploadCloud className="w-3.5 h-3.5 shrink-0" />
                   <span className="hidden sm:inline">{isPublishingLive ? 'Publishing...' : 'Publish Live'}</span>
@@ -569,11 +569,16 @@ export default function AdminDashboard({
               <span className="text-[11px] font-mono text-emerald-400">{isSocketConnected ? 'Real-Time' : 'Operational'}</span>
             </div>
 
-            {/* User badge */}
-            <div className="flex items-center gap-2 text-xs bg-neutral-900 border border-neutral-800 px-3 py-1 rounded-full shrink-0">
+            {/* User badge (First Name) */}
+            <div className="flex items-center gap-1.5 text-xs bg-neutral-900 border border-neutral-800 px-2 sm:px-3 py-1 rounded-full shrink-0">
               <ShieldCheck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span className="font-semibold text-neutral-200 truncate max-w-[100px] sm:max-w-[150px]">
-                {user.username}
+              <span className="font-semibold text-neutral-200 truncate max-w-[72px] sm:max-w-[150px]">
+                {(() => {
+                  const rawName = (user?.displayName || user?.fullName || user?.name || '').trim();
+                  if (rawName) return rawName.split(/\s+/)[0];
+                  const uname = (user?.username || user?.email || 'Admin').trim();
+                  return uname.includes('@') ? uname.split('@')[0] : uname.split(/\s+/)[0];
+                })()}
               </span>
             </div>
           </div>
@@ -659,7 +664,7 @@ export default function AdminDashboard({
       )}
 
       {/* Main Layout Workspace Container */}
-      <div className="flex-1 max-w-7xl w-full mx-auto p-2.5 sm:p-4 md:p-6 flex flex-col lg:flex-row gap-4 sm:gap-6 min-w-0 overflow-x-hidden">
+      <div className="flex-1 min-h-0 max-w-7xl w-full mx-auto p-2.5 sm:p-4 md:p-6 flex flex-col lg:flex-row gap-4 sm:gap-6 min-w-0 overflow-hidden">
         {/* Mobile Drawer Backdrop */}
         {isMobileSidebarOpen && (
           <div
@@ -679,9 +684,9 @@ export default function AdminDashboard({
             paddingBottom: 'max(var(--safe-area-bottom, 0px), env(safe-area-inset-bottom, 0px), 1rem)'
           }}
           className={`
-            fixed inset-y-0 left-0 z-[60] bg-neutral-950/98 border-r border-neutral-800/80 p-4 overflow-y-auto transform transition-all duration-300 ease-in-out
-            ${isMobileSidebarOpen ? 'translate-x-0 w-[min(85vw,320px)] shadow-2xl' : '-translate-x-full'}
-            lg:translate-x-0 lg:static lg:inset-auto lg:z-auto lg:bg-transparent lg:border-0 lg:p-0 lg:overflow-visible lg:shrink-0
+            fixed inset-y-0 left-0 h-dvh z-[60] bg-neutral-950/98 border-r border-neutral-800/80 p-4 overflow-y-auto overscroll-contain transform transition-all duration-300 ease-in-out
+            ${isMobileSidebarOpen ? 'translate-x-0 w-72 max-w-[85vw] shadow-2xl' : '-translate-x-full w-72 max-w-[85vw]'}
+            lg:translate-x-0 lg:static lg:inset-auto lg:z-auto lg:h-full lg:overflow-y-auto lg:overscroll-contain lg:bg-transparent lg:border-0 lg:p-0 lg:pr-1 lg:shrink-0
             ${isSidebarCollapsed ? 'lg:w-16' : 'lg:w-64'}
             space-y-5
           `}
@@ -819,7 +824,7 @@ export default function AdminDashboard({
         </aside>
 
         {/* Main Content Workspace Body */}
-        <main className="flex-1 min-w-0 pb-16">
+        <main className="flex-1 min-w-0 h-full overflow-y-auto overscroll-contain pb-16">
           {/* CMS Loading / Error Notices */}
           {cmsError && (
             <div className="mb-5 p-3.5 sm:p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-rose-300 text-xs">

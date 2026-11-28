@@ -2227,7 +2227,7 @@ router.get('/locations', authenticateToken, requireAdmin, async (req, res) => {
       ]),
       UserLocation.find()
         .sort({ createdAt: -1 })
-        .limit(50)
+        .limit(200)
         .populate('userId', 'username displayName email')
         .lean()
     ]);
@@ -2243,6 +2243,82 @@ router.get('/locations', authenticateToken, requireAdmin, async (req, res) => {
   } catch (err) {
     console.error('[Admin Locations Error]:', err.message);
     return res.status(500).json({ success: false, error: 'Failed to load regional location analytics' });
+  }
+});
+
+router.post('/locations/trim', authenticateToken, requireAdmin, async (req, res) => {
+  try {
+    const { default: UserLocation } = await import('../models/UserLocation.js');
+    const MAX_PER_USER = 20;
+    let totalRemoved = 0;
+
+    // 1. Trim for registered users
+    const userIds = await UserLocation.distinct('userId', { userId: { $ne: null } });
+    for (const uId of userIds) {
+      const locs = await UserLocation.find({ userId: uId }).select('_id').sort({ createdAt: -1 }).lean();
+      if (locs.length > MAX_PER_USER) {
+        const toDrop = locs.slice(MAX_PER_USER).map(l => l._id);
+        const resDrop = await UserLocation.deleteMany({ _id: { $in: toDrop } });
+        totalRemoved += resDrop.deletedCount || 0;
+      }
+    }
+
+    // 2. Trim for guest sessions without userId
+    const sessionIds = await UserLocation.distinct('sessionId', { userId: null, sessionId: { $ne: null } });
+    for (const sId of sessionIds) {
+      const locs = await UserLocation.find({ userId: null, sessionId: sId }).select('_id').sort({ createdAt: -1 }).lean();
+      if (locs.length > MAX_PER_USER) {
+        const toDrop = locs.slice(MAX_PER_USER).map(l => l._id);
+        const resDrop = await UserLocation.deleteMany({ _id: { $in: toDrop } });
+        totalRemoved += resDrop.deletedCount || 0;
+      }
+    }
+
+    return res.json({
+      success: true,
+      message: `Trimmed ${totalRemoved} excess entries. Each user capped at ${MAX_PER_USER} entries.`,
+      totalRemoved
+    });
+  } catch (err) {
+    console.error('[Admin Trim Locations Error]:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to trim location entries' });
+  }
+});
+
+router.delete('/locations/user/:targetKey', authenticateToken, requireAdmin, async (req, res) => {
+  try {
+    const { default: UserLocation } = await import('../models/UserLocation.js');
+    const { targetKey } = req.params;
+    let query = null;
+
+    if (targetKey.startsWith('session:')) {
+      const sId = targetKey.slice(8);
+      query = { sessionId: sId };
+    } else if (targetKey.startsWith('user:')) {
+      const uId = targetKey.slice(5);
+      query = { userId: uId };
+    } else if (/^[0-9a-fA-F]{24}$/.test(targetKey)) {
+      query = { userId: targetKey };
+    } else {
+      query = { sessionId: targetKey };
+    }
+
+    const result = await UserLocation.deleteMany(query);
+    return res.json({ success: true, deletedCount: result.deletedCount || 0 });
+  } catch (err) {
+    console.error('[Admin Clear User Locations Error]:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to clear user location history' });
+  }
+});
+
+router.delete('/locations/:id', authenticateToken, requireAdmin, async (req, res) => {
+  try {
+    const { default: UserLocation } = await import('../models/UserLocation.js');
+    await UserLocation.findByIdAndDelete(req.params.id);
+    return res.json({ success: true });
+  } catch (err) {
+    console.error('[Admin Delete Location Error]:', err.message);
+    return res.status(500).json({ success: false, error: 'Failed to delete location entry' });
   }
 });
 

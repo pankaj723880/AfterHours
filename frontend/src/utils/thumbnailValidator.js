@@ -109,49 +109,45 @@ export function isThumbnailUrlFormatValid(url) {
  * Returns empty string if no valid thumbnail URL can be determined.
  */
 export function getCleanThumbnail(itemOrUrl, explicitId) {
-  if (!itemOrUrl && !explicitId) return null;
+  if (!itemOrUrl && !explicitId) return '/loopra-logo.png';
 
   let url = typeof itemOrUrl === 'string'
     ? itemOrUrl
     : (itemOrUrl?.thumbnail || itemOrUrl?.coverArt || itemOrUrl?.image || itemOrUrl?.snippet?.thumbnails?.high?.url || itemOrUrl?.snippet?.thumbnails?.medium?.url || null);
 
-  const rawId = explicitId || (typeof itemOrUrl === 'object' ? (itemOrUrl?.videoId || itemOrUrl?.id) : null);
+  const rawId = explicitId || (typeof itemOrUrl === 'object' ? (itemOrUrl?.youtubeId || itemOrUrl?.videoId || itemOrUrl?.id) : null);
   const id = typeof rawId === 'string' ? rawId.trim() : (rawId?.videoId ? String(rawId.videoId).trim() : null);
 
   if (id && KNOWN_INVALID_VIDEO_IDS.has(id)) {
-    return null;
+    return '/loopra-logo.png';
   }
 
-  // If explicit YouTube video ID exists and is 11-chars
+  // If explicit YouTube video ID exists and is 11-chars, prioritize its own canonical hqdefault.jpg
   if (id && /^[a-zA-Z0-9_-]{11}$/.test(id)) {
-    if (!url || !isThumbnailUrlFormatValid(url)) {
-      url = `https://i.ytimg.com/vi/${id}/mqdefault.jpg`;
-    }
+    return `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
   }
 
   if (typeof url === 'string') {
     url = url.trim();
-    if (!url) return null;
+    if (!url) return '/loopra-logo.png';
 
     for (const pattern of PROHIBITED_PATTERNS) {
-      if (pattern.test(url)) return null;
+      if (pattern.test(url)) return '/loopra-logo.png';
     }
 
-    if (url.includes('ytimg.com') || url.includes('ggpht.com')) {
-      const normalized = url
-        .replace(/\/[^/]*hq720[^/]*\.(?:jpg|webp)(?:\?.*)?$/i, '/mqdefault.jpg')
-        .replace(/\/[^/]*custom[^/]*\.(?:jpg|webp)(?:\?.*)?$/i, '/mqdefault.jpg')
-        .replace(/\/maxresdefault\.(?:jpg|webp)(?:\?.*)?$/i, '/mqdefault.jpg')
-        .replace(/\/hqdefault\.(?:jpg|webp)(?:\?.*)?$/i, '/mqdefault.jpg')
-        .replace(/\?.*$/i, '');
-
-      return isThumbnailUrlFormatValid(normalized) ? normalized : null;
+    if (url.includes('ytimg.com') || url.includes('youtube.com')) {
+      const ytMatch = url.match(/\/vi(?:_webp)?\/([a-zA-Z0-9_-]{11})\//) || url.match(/[?&]v=([a-zA-Z0-9_-]{11})/);
+      if (ytMatch && ytMatch[1] && ytMatch[1].length === 11) {
+        if (!KNOWN_INVALID_VIDEO_IDS.has(ytMatch[1])) {
+          return `https://i.ytimg.com/vi/${ytMatch[1]}/hqdefault.jpg`;
+        }
+      }
     }
 
-    return isThumbnailUrlFormatValid(url) ? url : null;
+    return isThumbnailUrlFormatValid(url) ? url : '/loopra-logo.png';
   }
 
-  return null;
+  return '/loopra-logo.png';
 }
 
 /**

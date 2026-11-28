@@ -538,9 +538,9 @@ export default function CmsGlobalSettings({
             </div>
 
             {/* Brand Logo URL with inline thumbnail preview and compound picker */}
-            <div>
+            <div className="min-w-0">
               <label className="block text-[11px] font-semibold tracking-wider uppercase text-zinc-400 mb-1.5">Brand Logo URL</label>
-              <div className="flex items-center gap-2 bg-black/40 border border-white/10 rounded-xl px-2.5 py-1.5 focus-within:border-amber-500/60 focus-within:ring-1 focus-within:ring-amber-500/30 transition-all">
+              <div className="flex items-center gap-2 min-w-0 w-full overflow-hidden bg-black/40 border border-white/10 rounded-xl px-2.5 py-1.5 focus-within:border-amber-500/60 focus-within:ring-1 focus-within:ring-amber-500/30 transition-all">
                 <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center overflow-hidden shrink-0">
                   {branding.logoUrl ? (
                     <img src={branding.logoUrl} alt="Logo preview" className="w-full h-full object-contain" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
@@ -553,7 +553,7 @@ export default function CmsGlobalSettings({
                   value={branding.logoUrl || ''}
                   onChange={(e) => handleFieldChange('branding', 'logoUrl', e.target.value)}
                   placeholder="https://... or select asset"
-                  className="flex-1 bg-transparent text-sm text-zinc-100 placeholder-zinc-500 outline-none"
+                  className="flex-1 min-w-0 truncate bg-transparent text-sm text-zinc-100 placeholder-zinc-500 outline-none"
                 />
                 {onOpenMediaPicker && (
                   <button
@@ -568,9 +568,9 @@ export default function CmsGlobalSettings({
             </div>
 
             {/* Favicon URL with inline thumbnail preview and compound picker */}
-            <div>
+            <div className="min-w-0">
               <label className="block text-[11px] font-semibold tracking-wider uppercase text-zinc-400 mb-1.5">Favicon URL</label>
-              <div className="flex items-center gap-2 bg-black/40 border border-white/10 rounded-xl px-2.5 py-1.5 focus-within:border-amber-500/60 focus-within:ring-1 focus-within:ring-amber-500/30 transition-all">
+              <div className="flex items-center gap-2 min-w-0 w-full overflow-hidden bg-black/40 border border-white/10 rounded-xl px-2.5 py-1.5 focus-within:border-amber-500/60 focus-within:ring-1 focus-within:ring-amber-500/30 transition-all">
                 <div className="w-7 h-7 rounded-lg bg-white/5 border border-white/10 flex items-center justify-center overflow-hidden shrink-0">
                   {branding.faviconUrl ? (
                     <img src={branding.faviconUrl} alt="Favicon preview" className="w-full h-full object-contain" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
@@ -583,7 +583,7 @@ export default function CmsGlobalSettings({
                   value={branding.faviconUrl || ''}
                   onChange={(e) => handleFieldChange('branding', 'faviconUrl', e.target.value)}
                   placeholder="https://... or select asset"
-                  className="flex-1 bg-transparent text-sm text-zinc-100 placeholder-zinc-500 outline-none"
+                  className="flex-1 min-w-0 truncate bg-transparent text-sm text-zinc-100 placeholder-zinc-500 outline-none"
                 />
                 {onOpenMediaPicker && (
                   <button
@@ -1430,7 +1430,7 @@ export default function CmsGlobalSettings({
       {/* V2 Sticky Frosted Save & Publish Action Bar docked above mini-player */}
       {(onSaveDraft || onPublishLive) && (
         USE_V2_CMS_PAGES ? (
-          <div className="w-fit max-w-full sm:max-w-md mx-auto sticky bottom-4 z-20 backdrop-blur-md bg-neutral-950/90 border border-white/15 px-3 py-2 rounded-2xl flex flex-wrap items-center justify-center gap-2.5 shadow-2xl">
+          <div className="mt-6 pt-4 border-t border-white/10 w-full flex flex-wrap items-center justify-between gap-3">
             <div className="text-[11px] text-zinc-400 truncate flex items-center gap-1.5 min-w-0">
               <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
               <span className="truncate">Draft: <strong className="text-white capitalize">{activeTab}</strong></span>

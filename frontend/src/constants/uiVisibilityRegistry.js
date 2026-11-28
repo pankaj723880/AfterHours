@@ -215,6 +215,13 @@ export const UI_VISIBILITY_REGISTRY = [
   // CATEGORY 3: BUTTONS & INTERACTIVE CONTROLS
   // ==========================================
   {
+    key: 'btn.aiChat',
+    label: 'AI Chat Button',
+    description: 'Floating bottom-right Loopra AI chat/assistant button.',
+    category: UI_ELEMENT_CATEGORIES.BTN,
+    defaultValue: true
+  },
+  {
     key: 'btn.listenTogether',
     label: 'Listen Together (Sync Playback) Toggle',
     description: 'Master switch to synchronize audio and seek positions in Listening Rooms.',

@@ -4,91 +4,148 @@ const LOCATION_CONSENT_KEY = 'loopra_location_consent_v1';
 const SELECTED_REGION_KEY = 'loopra_selected_region_v1';
 
 export const LOOPRA_REGIONS = [
-  'India (Hindi)',
-  'Garhwal (Garhwali + Hindi)',
-  'Kumaon (Kumaoni + Hindi)',
-  'UP East / Bihar (Bhojpuri + Hindi)',
-  'Mithilanchal (Maithili + Hindi)',
-  'Magadh (Magahi + Hindi)',
-  'Anga / Bhagalpur (Angika + Hindi)',
-  'Himachal (Pahadi + Hindi)',
-  'Jharkhand (Nagpuri/Khortha + Hindi)',
+  'All India (Hindi)',
+  'Uttar Pradesh',
+  'Bihar',
+  'Uttarakhand',
+  'Himachal Pradesh',
+  'Jharkhand',
   'Punjab',
   'Maharashtra',
   'Tamil Nadu',
-  'Telugu',
+  'Telangana',
   'Karnataka',
   'Kerala',
-  'West Bengal / North Bengal',
+  'West Bengal',
   'Gujarat',
+  'Rajasthan',
+  'Madhya Pradesh',
+  'Odisha',
+  'Assam',
+  'Haryana',
+  'Chhattisgarh',
+  'Delhi',
   'Global'
 ];
 
 export const REGION_ID_TO_LABEL = {
-  'in-hindi': 'India (Hindi)',
-  'in-garhwali': 'Garhwal (Garhwali + Hindi)',
-  'in-kumaoni': 'Kumaon (Kumaoni + Hindi)',
-  'in-bhojpuri': 'UP East / Bihar (Bhojpuri + Hindi)',
-  'in-maithili': 'Mithilanchal (Maithili + Hindi)',
-  'in-magahi': 'Magadh (Magahi + Hindi)',
-  'in-angika': 'Anga / Bhagalpur (Angika + Hindi)',
-  'in-himachali': 'Himachal (Pahadi + Hindi)',
-  'in-jharkhand': 'Jharkhand (Nagpuri/Khortha + Hindi)',
+  'all-india': 'All India (Hindi)',
+  'state-uttar-pradesh': 'Uttar Pradesh',
+  'state-bihar': 'Bihar',
+  'state-uttarakhand': 'Uttarakhand',
+  'state-himachal-pradesh': 'Himachal Pradesh',
+  'state-jharkhand': 'Jharkhand',
+  'state-punjab': 'Punjab',
+  'state-maharashtra': 'Maharashtra',
+  'state-tamil-nadu': 'Tamil Nadu',
+  'state-telangana': 'Telangana',
+  'state-karnataka': 'Karnataka',
+  'state-kerala': 'Kerala',
+  'state-west-bengal': 'West Bengal',
+  'state-gujarat': 'Gujarat',
+  'state-rajasthan': 'Rajasthan',
+  'state-madhya-pradesh': 'Madhya Pradesh',
+  'state-odisha': 'Odisha',
+  'state-assam': 'Assam',
+  'state-haryana': 'Haryana',
+  'state-chhattisgarh': 'Chhattisgarh',
+  'state-delhi': 'Delhi',
+  'global': 'Global',
+  // Backward-compatibility aliases for existing stored selections
+  'in-hindi': 'All India (Hindi)',
+  'in-bhojpuri': 'Bihar',
+  'in-maithili': 'Bihar',
+  'in-magahi': 'Bihar',
+  'in-angika': 'Bihar',
+  'in-garhwali': 'Uttarakhand',
+  'in-kumaoni': 'Uttarakhand',
+  'in-himachali': 'Himachal Pradesh',
+  'in-jharkhand': 'Jharkhand',
   'in-punjab': 'Punjab',
   'in-maharashtra': 'Maharashtra',
   'in-tamil': 'Tamil Nadu',
-  'in-telugu': 'Telugu',
+  'in-telugu': 'Telangana',
   'in-karnataka': 'Karnataka',
   'in-kerala': 'Kerala',
-  'in-bengal': 'West Bengal / North Bengal',
-  'in-gujarat': 'Gujarat',
-  'global': 'Global'
+  'in-bengal': 'West Bengal',
+  'in-gujarat': 'Gujarat'
 };
 
 export const mapGeoToLoopraRegionId = ({ state = '', country = '', city = '', district = '' } = {}) => {
   const s = ` ${city} ${district} ${state} ${country} `.toLowerCase();
 
-  // Uttarakhand sub-regions (Check before general states)
-  if (/(nainital|haldwani|almora|pithoragarh|bageshwar|champawat|udham singh nagar|kumaon)/i.test(s)) return 'in-kumaoni';
-  if (/(dehradun|rishikesh|haridwar|tehri|pauri|chamoli|uttarkashi|rudraprayag|garhwal|uttarakhand)/i.test(s)) return 'in-garhwali';
+  // 1. Delhi / NCR
+  if (/(delhi|new delhi|\bncr\b)/i.test(s)) return 'state-delhi';
 
-  // Himachal Pradesh
-  if (/(himachal|shimla|manali|kullu|kangra|dharamshala|mandi|solan|chamba|hamirpur|una|bilaspur|kinnaur|lahaul|spiti)/i.test(s)) return 'in-himachali';
+  // 2. Uttarakhand
+  if (/(uttarakhand|uttaranchal|dehradun|haridwar|rishikesh|roorkee|nainital|haldwani|almora|pithoragarh|chamoli|tehri|pauri|uttarkashi|rudrapur|kashipur|bageshwar|champawat|garhwal|kumaon)/i.test(s)) return 'state-uttarakhand';
 
-  // Jharkhand
-  if (/(jharkhand|ranchi|jamshedpur|dhanbad|bokaro|hazaribagh|deoghar|dumka|giridih|palamu|singhbhum)/i.test(s)) return 'in-jharkhand';
+  // 3. Himachal Pradesh
+  if (/(himachal|shimla|manali|kullu|kangra|dharamshala|mandi|solan|chamba|hamirpur|una|bilaspur|kinnaur|lahaul|spiti|baddi)/i.test(s)) return 'state-himachal-pradesh';
 
-  // Bengal / North Bengal
-  if (/(siliguri|darjeeling|jalpaiguri|cooch behar|alipurduar|kalimpong|malda|north bengal)/i.test(s)) return 'in-bengal';
-  if (/(west bengal|kolkata|howrah|hooghly|asansol|durgapur)/i.test(s)) return 'in-bengal';
+  // 4. Uttar Pradesh
+  if (/(uttar pradesh|lucknow|kanpur|varanasi|gorakhpur|noida|ghaziabad|prayagraj|allahabad|agra|meerut|bareilly|aligarh|moradabad|saharanpur|ayodhya|faizabad|jhansi|muzaffarnagar|mathura|azamgarh|ballia|ghazipur|jaunpur|deoria|\bmau\b|basti|mirzapur|purvanchal|awadh|braj)/i.test(s)) return 'state-uttar-pradesh';
 
-  // Bihar sub-regions
-  if (/(darbhanga|madhubani|samastipur|begusarai|saharsa|supaul|mithila)/i.test(s)) return 'in-maithili';
-  if (/(patna|\bgaya\b|nalanda|nawada|aurangabad|jehanabad|magadh)/i.test(s)) return 'in-magahi';
-  if (/(bhagalpur|munger|banka|jamui|lakhisarai|\banga\b)/i.test(s)) return 'in-angika';
-  if (/(champaran|motihari|bettiah|saran|chhapra|siwan|gopalganj|bhojpur|\bara\b|\barrah\b|buxar|bihar)/i.test(s)) return 'in-bhojpuri';
+  // 5. Bihar
+  if (/(bihar|patna|gaya|bhagalpur|muzaffarpur|darbhanga|purnia|bihar sharif|arrah|\bara\b|begusarai|katihar|munger|chhapra|danapur|bettiah|saharsa|sasaram|hajipur|siwan|motihari|nawada|madhubani|samastipur|buxar|kishanganj|sitamarhi|champaran|mithila|magadh|\banga\b)/i.test(s)) return 'state-bihar';
 
-  // UP sub-regions (Purvanchal / Bhojpuri vs Hindi)
-  if (/(varanasi|gorakhpur|azamgarh|ballia|ghazipur|jaunpur|deoria|\bmau\b|basti|mirzapur|prayagraj|purvanchal)/i.test(s)) return 'in-bhojpuri';
-  if (/(lucknow|ayodhya|faizabad|kanpur|barabanki|sitapur|awadh|agra|mathura|vrindavan|aligarh|meerut|noida|ghaziabad|bareilly|braj|uttar pradesh)/i.test(s)) return 'in-hindi';
+  // 6. Jharkhand
+  if (/(jharkhand|ranchi|jamshedpur|dhanbad|bokaro|deoghar|hazaribagh|giridih|ramgarh|medininagar|dumka|chaibasa|singhbhum|palamu)/i.test(s)) return 'state-jharkhand';
 
-  // Major states
-  if (/(punjab|chandigarh|haryana|amritsar|ludhiana|jalandhar)/i.test(s)) return 'in-punjab';
-  if (/(maharashtra|mumbai|pune|nagpur|nashik|thane)/i.test(s)) return 'in-maharashtra';
-  if (/(tamil|chennai|coimbatore|madurai)/i.test(s)) return 'in-tamil';
-  if (/(telangana|andhra|hyderabad|visakhapatnam|vijayawada)/i.test(s)) return 'in-telugu';
-  if (/(karnataka|bengaluru|bangalore|mysore|hubli)/i.test(s)) return 'in-karnataka';
-  if (/(kerala|kochi|thiruvananthapuram|calicut|trivandrum)/i.test(s)) return 'in-kerala';
-  if (/(gujarat|ahmedabad|surat|vadodara|rajkot)/i.test(s)) return 'in-gujarat';
+  // 7. Punjab / Chandigarh
+  if (/(punjab|chandigarh|ludhiana|amritsar|jalandhar|patiala|bathinda|mohali|hoshiarpur|batala|pathankot|moga|abohar)/i.test(s)) return 'state-punjab';
 
-  if (s.includes('india')) return 'in-hindi';
+  // 8. Haryana
+  if (/(haryana|faridabad|gurugram|gurgaon|panipat|ambala|yamunanagar|rohtak|hisar|karnal|sonipat|panchkula|bhiwani|sirsa|rewari)/i.test(s)) return 'state-haryana';
+
+  // 9. Rajasthan
+  if (/(rajasthan|jaipur|jodhpur|kota|bikaner|ajmer|udaipur|bhilwara|alwar|bharatpur|sikar|pali|ganganagar|kishangarh|marwar|mewar)/i.test(s)) return 'state-rajasthan';
+
+  // 10. Madhya Pradesh
+  if (/(madhya pradesh|bhopal|indore|jabalpur|gwalior|ujjain|sagar|dewas|satna|ratlam|rewa|katni|singrauli|burhanpur|khandwa|malwa|bundelkhand)/i.test(s)) return 'state-madhya-pradesh';
+
+  // 11. Chhattisgarh
+  if (/(chhattisgarh|raipur|bhilai|bilaspur|korba|rajnandgaon|raigarh|jagdalpur|ambikapur|dhamtari|bastar)/i.test(s)) return 'state-chhattisgarh';
+
+  // 12. Maharashtra
+  if (/(maharashtra|mumbai|pune|nagpur|thane|nashik|kalyan|aurangabad|chhatrapati sambhajinagar|solapur|amravati|navi mumbai|kolhapur|nanded|sangli|jalgaon)/i.test(s)) return 'state-maharashtra';
+
+  // 13. Gujarat
+  if (/(gujarat|ahmedabad|surat|vadodara|rajkot|bhavnagar|jamnagar|junagadh|gandhinagar|anand|navsari|morbi|nadiad|bharuch|kutch)/i.test(s)) return 'state-gujarat';
+
+  // 14. Karnataka (Checked before Bengal to avoid Bengaluru substring collision)
+  if (/(karnataka|bengaluru|bangalore|mysuru|mysore|hubballi|dharwad|mangaluru|mangalore|belagavi|kalaburagi|gulbarga|davanagere|udupi)/i.test(s)) return 'state-karnataka';
+
+  // 15. West Bengal
+  if (/(west bengal|\bbengal\b|kolkata|howrah|durgapur|asansol|siliguri|bardhaman|malda|kharagpur|darjeeling|jalpaiguri|cooch behar)/i.test(s)) return 'state-west-bengal';
+
+  // 15. Odisha
+  if (/(odisha|orissa|bhubaneswar|cuttack|rourkela|berhampur|sambalpur|puri|balasore|bhadrak|baripada)/i.test(s)) return 'state-odisha';
+
+  // 16. Assam
+  if (/(assam|guwahati|silchar|dibrugarh|jorhat|nagaon|tinsukia|tezpur|bongaigaon|dhubri|barpeta)/i.test(s)) return 'state-assam';
+
+  // 17. Tamil Nadu
+  if (/(tamil nadu|tamilnadu|chennai|coimbatore|madurai|tiruchirappalli|salem|tiruppur|erode|vellore|thoothukudi|dindigul|thanjavur)/i.test(s)) return 'state-tamil-nadu';
+
+  // 18. Telangana / Andhra Pradesh
+  if (/(telangana|andhra|hyderabad|visakhapatnam|vijayawada|guntur|warangal|nizamabad|khammam|karimnagar|nellore|kurnool|tirupati)/i.test(s)) return 'state-telangana';
+
+  // 19. Karnataka
+  if (/(karnataka|bengaluru|bangalore|mysuru|mysore|hubballi|dharwad|mangaluru|mangalore|belagavi|kalaburagi|gulbarga|davanagere|udupi)/i.test(s)) return 'state-karnataka';
+
+  // 20. Kerala
+  if (/(kerala|thiruvananthapuram|trivandrum|kochi|cochin|kozhikode|calicut|kollam|thrissur|kannur|alappuzha|kottayam|palakkad)/i.test(s)) return 'state-kerala';
+
+  // 21. Global fallback for non-India
   if (country && !s.includes('india')) return 'global';
-  return 'in-hindi';
+
+  return 'all-india';
 };
 
 export const mapGeoToLoopraRegion = (geo = {}) => {
   const id = mapGeoToLoopraRegionId(geo);
-  return REGION_ID_TO_LABEL[id] || 'India (Hindi)';
+  return REGION_ID_TO_LABEL[id] || 'All India (Hindi)';
 };
 
 export const resolveSubregionName = ({ state = '', country = '', city = '', district = '' } = {}) => {

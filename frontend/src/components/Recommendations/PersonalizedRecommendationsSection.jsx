@@ -110,6 +110,20 @@ export default function PersonalizedRecommendationsSection({
   const [openActionMenuKey, setOpenActionMenuKey] = useState(null);
   const backupPoolRef = useRef([]);
 
+  const onTracksRenderedRef = useRef(onTracksRendered);
+  useEffect(() => {
+    onTracksRenderedRef.current = onTracksRendered;
+  }, [onTracksRendered]);
+
+  const lastRenderedSignatureRef = useRef('');
+  const notifyTracksRendered = useCallback((tracks) => {
+    if (!Array.isArray(tracks) || tracks.length === 0) return;
+    const sig = tracks.map(t => t.id || t.videoId || t._id).filter(Boolean).sort().join(',');
+    if (lastRenderedSignatureRef.current === sig) return;
+    lastRenderedSignatureRef.current = sig;
+    onTracksRenderedRef.current?.(tracks);
+  }, []);
+
   // Filter helper to ensure tracks have clean, valid, non-placeholder thumbnails and are clean music tracks
   const sanitizeThumbnailTracks = useCallback((tracks = []) => {
     if (!Array.isArray(tracks)) return [];
@@ -307,7 +321,7 @@ export default function PersonalizedRecommendationsSection({
 
         setData(formatted);
         saveCuratedCache(formatted);
-        onTracksRendered?.(allRendered);
+        notifyTracksRendered(allRendered);
 
         if (typeof rawData.recommendationsEnabled === 'boolean') {
           setRecommendationsEnabled(rawData.recommendationsEnabled);
@@ -365,7 +379,7 @@ export default function PersonalizedRecommendationsSection({
       setLoading(false);
       setRefreshing(false);
     }
-  }, [backendUrl, authToken, onTracksRendered, sanitizeThumbnailTracks, refillBackupPool]);
+  }, [backendUrl, authToken, sanitizeThumbnailTracks, refillBackupPool, notifyTracksRendered]);
 
   // Track previous auth state to trigger refresh only on actual login / logout
   const prevAuthTokenRef = useRef(authToken);
@@ -393,13 +407,13 @@ export default function PersonalizedRecommendationsSection({
         ...(cachedEntry.data.discover || []),
         ...(cachedEntry.data.moreLikeRecent || [])
       ];
-      onTracksRendered?.(cachedTracks);
+      notifyTracksRendered(cachedTracks);
       return;
     }
 
     // Otherwise (cold first load with no cache), fetch recommendations
     fetchRecommendations(false);
-  }, [fetchRecommendations, onTracksRendered]);
+  }, [fetchRecommendations, notifyTracksRendered]);
 
   
   // Fallback curated data when no recommendations and no cache (e.g., API down)

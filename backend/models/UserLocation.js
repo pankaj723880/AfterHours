@@ -59,6 +59,14 @@ const userLocationSchema = new mongoose.Schema(
     source: {
       type: String,
       default: 'browser_geolocation'
+    },
+    lastSeenAt: {
+      type: Date,
+      default: Date.now
+    },
+    seenCount: {
+      type: Number,
+      default: 1
     }
   },
   {
@@ -67,6 +75,8 @@ const userLocationSchema = new mongoose.Schema(
 );
 
 userLocationSchema.index({ createdAt: -1 });
+userLocationSchema.index({ userId: 1, createdAt: -1 });
+userLocationSchema.index({ sessionId: 1, createdAt: -1 });
 userLocationSchema.index({ country: 1, state: 1, city: 1 });
 
 const UserLocation = mongoose.models.UserLocation || mongoose.model('UserLocation', userLocationSchema);

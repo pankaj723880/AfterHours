@@ -611,46 +611,43 @@ const handleImageError = (e, fallbackTitle, explicitId) => {
   const target = e.currentTarget || e.target;
   if (!target) return;
 
-  const safeId = typeof explicitId === 'string' ? explicitId : (explicitId?.videoId || null);
-  if (safeId) {
-    invalidateVideoIdClient(safeId);
-  }
+  const currentSrc = target.src || '';
+  const rawId = typeof explicitId === 'string'
+    ? explicitId
+    : (explicitId?.youtubeId || explicitId?.videoId || explicitId?.id || null);
 
-  // Graceful fallback for artist profile pictures without video ID
-  if (!explicitId && fallbackTitle) {
+  const cleanId = (rawId && /^[a-zA-Z0-9_-]{11}$/.test(rawId))
+    ? rawId
+    : (currentSrc.match(/\/vi(?:_webp)?\/([a-zA-Z0-9_-]{11})\//)?.[1] || null);
+
+  // Fallback for artist avatar without ID
+  if (!cleanId && !explicitId && fallbackTitle) {
     target.onerror = null;
     target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(fallbackTitle)}&background=1e1e1e&color=f59e0b&size=300`;
+    target.style.display = 'block';
     return;
   }
 
-  const attempts = parseInt(target.dataset.errorAttempts || '0', 10);
-  const currentSrc = target.src || '';
+  const stage = parseInt(target.dataset.fallbackStage || '0', 10);
 
-  if (attempts >= 1 || !isThumbnailUrlFormatValid(currentSrc)) {
-    target.onerror = null;
-    // Hide the broken image and remove/hide broken song card container so no placeholder is shown
-    target.style.display = 'none';
-    const cardGroup = target.closest('.group');
-    if (cardGroup && !cardGroup.classList.contains('artist-card')) {
-      cardGroup.style.display = 'none';
-    }
+  // Multi-stage cascading fallback: hqdefault.jpg -> mqdefault.jpg -> default.jpg -> branded fallback
+  if (stage === 0 && cleanId) {
+    target.dataset.fallbackStage = '1';
+    target.src = `https://i.ytimg.com/vi/${cleanId}/mqdefault.jpg`;
+    target.style.display = 'block';
     return;
   }
 
-  target.dataset.errorAttempts = (attempts + 1).toString();
-
-  const ytMatch = currentSrc.match(/\/vi(?:_webp)?\/([a-zA-Z0-9_-]{11})\//) || (safeId ? [null, safeId] : null);
-  if (ytMatch && ytMatch[1] && typeof ytMatch[1] === 'string' && !currentSrc.includes('mqdefault.jpg')) {
-    target.src = `https://i.ytimg.com/vi/${ytMatch[1]}/mqdefault.jpg`;
+  if (stage === 1 && cleanId) {
+    target.dataset.fallbackStage = '2';
+    target.src = `https://i.ytimg.com/vi/${cleanId}/default.jpg`;
+    target.style.display = 'block';
     return;
   }
 
   target.onerror = null;
-  target.style.display = 'none';
-  const cardGroup = target.closest('.group');
-  if (cardGroup && !cardGroup.classList.contains('artist-card')) {
-    cardGroup.style.display = 'none';
-  }
+  target.src = '/loopra-logo.png';
+  target.style.display = 'block';
 };
 
 const PlayerProgress = React.memo(({ playerRef, isPlaying, onSeek, currentSongId, isRadio = false, currentTimeRef, durationRef }) => {
@@ -2046,7 +2043,13 @@ export default function App() {
   const handlePersonalizedTracksRendered = useCallback((tracks) => {
     if (!Array.isArray(tracks)) return;
     const dedup = new TrackDeduplicator(tracks);
-    setRenderedRecTrackKeys(new Set(dedup.getAllKeys()));
+    const newKeys = dedup.getAllKeys();
+    setRenderedRecTrackKeys(prev => {
+      if (prev.size === newKeys.length && newKeys.every(k => prev.has(k))) {
+        return prev;
+      }
+      return new Set(newKeys);
+    });
   }, []);
 
   // Fisher-Yates array shuffle helper
@@ -2396,6 +2399,13 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
   const [searchCache, setSearchCache] = useState(() => sanitizeCache(JSON.parse(localStorage.getItem('youtube_search_cache') || '{}')));
   const searchCacheMapRef = useRef(new Map());
   const [stationCache, setStationCache] = useState(() => sanitizeCache(JSON.parse(localStorage.getItem('youtube_station_cache') || '{}')));
+  const stationCacheRef = useRef(stationCache);
+  useEffect(() => {
+    stationCacheRef.current = stationCache;
+  }, [stationCache]);
+  const stationLoadingMapRef = useRef({});
+  const stationCooldownMapRef = useRef({});
+  const lastLoadedStationTabRef = useRef(null);
 
   const [currentSong, setCurrentSong] = useState(() => {
     try {
@@ -6924,12 +6934,13 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
     const station = stationsMap[stationKey] || SPECIAL_STATIONS[stationKey];
     if (!station) return;
 
-    if (stationCache[stationKey]?.tracks?.length > 0) {
-      const cachedTracks = stationCache[stationKey].tracks || [];
+    const currentCached = stationCacheRef.current[stationKey];
+    if (currentCached?.tracks?.length > 0) {
+      const cachedTracks = currentCached.tracks || [];
       setSongs(cachedTracks);
-      if (autoPlayIfEmpty && !currentSong && cachedTracks.length > 0) {
+      if (autoPlayIfEmpty && !currentSongRef.current && cachedTracks.length > 0) {
         const randomTrack = cachedTracks[Math.floor(Math.random() * cachedTracks.length)];
-        playSong(randomTrack);
+        playSongRef.current?.(randomTrack);
       }
       return;
     }
@@ -6951,8 +6962,8 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
           ...prev,
           [stationKey]: { tracks: stationTracks }
         }));
-        if (autoPlayIfEmpty && !currentSong) {
-          playSong(stationTracks[0]);
+        if (autoPlayIfEmpty && !currentSongRef.current) {
+          playSongRef.current?.(stationTracks[0]);
         }
         return;
       }
@@ -6967,13 +6978,19 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
         ...prev,
         [stationKey]: { tracks: curatedList }
       }));
-      if (autoPlayIfEmpty && !currentSong && curatedList.length > 0) {
+      if (autoPlayIfEmpty && !currentSongRef.current && curatedList.length > 0) {
         const randomTrack = curatedList[Math.floor(Math.random() * Math.min(curatedList.length, 50))];
-        playSong(randomTrack);
+        playSongRef.current?.(randomTrack);
       }
       return;
     }
 
+    // Guard against concurrent duplicate fetches and exponential failure backoff
+    if (stationLoadingMapRef.current[stationKey]) return;
+    const lastFailed = stationCooldownMapRef.current[stationKey] || 0;
+    if (Date.now() - lastFailed < 12000) return; // 12-second backoff on error
+
+    stationLoadingMapRef.current[stationKey] = true;
     setStationLoading(true);
 
     try {
@@ -6989,24 +7006,28 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
           thumbnail: getCleanThumbnail(item, item.id.videoId || item.id),
         })) : [];
 
-        setSongs(fetchedTracks);
+        if (fetchedTracks.length > 0) {
+          setSongs(fetchedTracks);
+          setStationCache(prev => ({ 
+            ...prev, 
+            [stationKey]: { tracks: fetchedTracks } 
+          }));
+          delete stationCooldownMapRef.current[stationKey];
 
-        setStationCache(prev => ({ 
-          ...prev, 
-          [stationKey]: { tracks: fetchedTracks } 
-        }));
-
-        if (autoPlayIfEmpty && fetchedTracks.length > 0 && !currentSong) {
-          const randomIndex = Math.floor(Math.random() * fetchedTracks.length);
-          playSong(fetchedTracks[randomIndex]);
+          if (autoPlayIfEmpty && fetchedTracks.length > 0 && !currentSongRef.current) {
+            const randomIndex = Math.floor(Math.random() * fetchedTracks.length);
+            playSongRef.current?.(fetchedTracks[randomIndex]);
+          }
         }
       }
     } catch (err) {
-      console.error("Error loading station tracks across keys:", err);
+      stationCooldownMapRef.current[stationKey] = Date.now();
+      console.warn(`[Station Loader] Temporary backoff for ${stationKey}:`, err.message || err);
     } finally {
+      stationLoadingMapRef.current[stationKey] = false;
       setStationLoading(false);
     }
-  }, [currentSong, playSong, stationCache]);
+  }, []);
 
     const mainScrollRef = useRef(null);
   const scrollPositions = useRef({});
@@ -7331,6 +7352,10 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
 
   useEffect(() => {
     if (['home', 'barber', 'truck', 'pauwa'].includes(activeTab)) {
+      if (lastLoadedStationTabRef.current === activeTab && stationCacheRef.current[activeTab]?.tracks?.length > 0) {
+        return;
+      }
+      lastLoadedStationTabRef.current = activeTab;
       loadStationSongs(activeTab, false);
     }
   }, [activeTab, loadStationSongs]);
@@ -8709,7 +8734,37 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
       handleGoBack,
       setShowQueue: (val) => setShowQueuePanel(val)
     };
-  });
+  }, [
+    videoModalSong,
+    isPipActive,
+    showQueuePanel,
+    mobileQueueTab,
+    isCanvasOpen,
+    showAuthModal,
+    isSidebarOpen,
+    isMobileScreen,
+    renameModalPlaylist,
+    deleteModalPlaylist,
+    activeAssistantPanel,
+    isPlaylistModalOpen,
+    similarSongsTrack,
+    isLyricsOpen,
+    isSleepTimerOpen,
+    isPlayerSettingsOpen,
+    isStatsOpen,
+    isProfileOpen,
+    isRatingModalOpen,
+    selectedPlaylistForView,
+    offlineSubView,
+    activeTab,
+    showAllTrending,
+    showAllArtists,
+    showAllAlbums,
+    showAllRadio,
+    handleCloseVideo,
+    closeExpandedPlayer,
+    handleGoBack
+  ]);
 
   // Persistent history buffer for TWA / Android back gesture trapping ("History Padding Trick")
   // Keeps the WebView history stack active so Android never minimizes the app when modals/overlays are open
@@ -10282,9 +10337,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
               backendUrl={BACKEND_URL}
               authToken={authToken}
               user={user}
-              onPlayTrack={(track) => {
-                playSong(track);
-              }}
+              onPlayTrack={playSong}
               onOpenAuth={openAuthModal}
               onToggleLike={toggleLike}
               isLiked={isSongLiked}
@@ -10523,9 +10576,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                 backendUrl={BACKEND_URL}
                 authToken={authToken}
                 user={user}
-                onPlayTrack={(track) => {
-                  playSong(track);
-                }}
+                onPlayTrack={playSong}
                 onOpenAuth={openAuthModal}
                 onToggleLike={toggleLike}
                 isLiked={isSongLiked}
@@ -10539,7 +10590,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
 
             {/* Dynamic Homepage Sections from CMS Configuration */}
             {(() => {
-              const sections = (cmsConfig?.sections && cmsConfig.sections.length > 0)
+              const baseSections = (cmsConfig?.sections && cmsConfig.sections.length > 0)
                 ? cmsConfig.sections
                 : [
                     { id: 'regional-music', title: 'Regional Music', subtitle: 'Local & regional hits tailored to your area', enabled: true, order: 0 },
@@ -10549,6 +10600,9 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                     { id: 'albums', title: 'Popular albums and singles', subtitle: 'Latest releases', enabled: true, order: 4 },
                     { id: 'radio', title: 'Popular radio', subtitle: 'Live streams 24/7', enabled: true, order: 5 }
                   ];
+              const sections = baseSections.some(s => s && s.id === 'regional-music')
+                ? baseSections
+                : [{ id: 'regional-music', title: 'Regional Music', subtitle: 'Local & regional hits tailored to your area', enabled: true, order: 0 }, ...baseSections];
 
               const sortedSections = [...sections]
                 .filter(s => s && s.enabled !== false)
@@ -10572,7 +10626,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                         onContextMenu={handleTrackContextMenu}
                         getCleanThumbnail={getCleanThumbnail}
                         handleImageError={handleImageError}
-                        fallbackTracks={uniqueTrendingSongs}
+                        fallbackTracks={[]}
                       />
                     );
                   case 'trending':
@@ -11418,6 +11472,11 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                               e.stopPropagation();
                               handleDeletePlaylist(pl.id);
                             }}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeletePlaylist(pl.id);
+                            }}
                             className="p-1 rounded-lg bg-neutral-800/90 hover:bg-red-500/20 text-neutral-400 hover:text-red-400 border border-neutral-700/60 transition"
                             title="Delete Playlist"
                             aria-label="Delete Playlist"
@@ -11990,7 +12049,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                   src={getCleanThumbnail(currentSong)} 
                   alt={currentSong.title || ""} 
                   className="rounded-xl object-cover shrink-0 shadow-md transition-all duration-300 w-12 h-12 border border-amber-500/30 group-hover:border-amber-400" 
-                  onError={(e) => handleImageError(e, currentSong.title, currentSong.id)} 
+                  onError={(e) => handleImageError(e, currentSong.title, currentSong.youtubeId || currentSong.videoId || currentSong.id)} 
                 />
                 {isPlaying && (
                   <div className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-gradient-to-tr from-amber-500 to-orange-500 text-neutral-950 flex items-center justify-center text-[9px] font-bold animate-spin-slow shadow-md border border-neutral-950">
@@ -12139,7 +12198,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                   src={getCleanThumbnail(currentSong)} 
                   alt={currentSong.title || ""} 
                   className="rounded-xl object-cover shrink-0 shadow-md w-12 h-12 border border-amber-500/30" 
-                  onError={(e) => handleImageError(e, currentSong.title, currentSong.id)} 
+                  onError={(e) => handleImageError(e, currentSong.title, currentSong.youtubeId || currentSong.videoId || currentSong.id)} 
                 />
                 {isPlaying && (
                   <div className="absolute -top-1 -right-1 w-3.5 h-3.5 rounded-full bg-gradient-to-tr from-amber-500 to-orange-500 text-neutral-950 flex items-center justify-center text-[8px] font-bold animate-spin-slow shadow-md border border-neutral-950">
@@ -12660,7 +12719,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                       src={getCleanThumbnail(currentSong)}
                       alt={currentSong.title}
                       className="w-12 h-12 rounded-xl object-cover shrink-0 shadow-md border border-amber-500/30"
-                      onError={(e) => handleImageError(e, currentSong.title, currentSong.id)}
+                      onError={(e) => handleImageError(e, currentSong.title, currentSong.youtubeId || currentSong.videoId || currentSong.id)}
                     />
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
@@ -13451,7 +13510,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
         isOpen={activeAssistantPanel === 'ai'}
         onToggleOpen={(open) => setActiveAssistantPanel(open ? 'ai' : null)}
         onClose={() => setActiveAssistantPanel(null)}
-        hideFloatingButton={showSplashScreen || !isAppInitialized || showQueuePanel || showAuthModal || (isSidebarOpen && isMobileScreen) || Boolean(videoModalSong && !isPipActive)}
+        hideFloatingButton={showSplashScreen || !isAppInitialized || showQueuePanel || showAuthModal || (isSidebarOpen && isMobileScreen) || Boolean(videoModalSong && !isPipActive) || isUiVisible('btn.aiChat') === false}
         canAccessVoice={canAccessVoice}
         isAvatarActive={isAvatarVisible}
       />
