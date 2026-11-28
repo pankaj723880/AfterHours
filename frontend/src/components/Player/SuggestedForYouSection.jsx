@@ -1,11 +1,142 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Play, Plus, Check, RefreshCw, AlertCircle } from 'lucide-react';
 import { getCleanThumbnail, isThumbnailUrlFormatValid } from '../../utils/thumbnailValidator';
+import { sanitizeTrackMetadata } from '../../utils/mediaSessionManager';
+import { CURATED_STATION_TRACKS } from '../../constants/curatedPlaylists';
 import { getApiUrl } from '../../utils/apiUrl';
 import DownloadTrackButton from '../Offline/DownloadTrackButton';
 
 // Client-side in-memory cache keyed by track ID to avoid duplicate network fetches
 const suggestionsCache = new Map();
+// Global in-flight promises to prevent simultaneous identical fetches
+const inFlightRequests = new Map();
+// Global 429 rate-limit cooldown timestamp (ms)
+let global429CooldownUntil = 0;
+
+/**
+ * Generate a resilient offline/catalog fallback list of 10 relevant tracks
+ * from CURATED_STATION_TRACKS when network or API rate limits (HTTP 429) hit.
+ */
+const generateCatalogFallback = (currentSong) => {
+  if (!currentSong) return [];
+
+  const curId = String(currentSong?.id || currentSong?.videoId || currentSong?.youtubeId || '').trim().toLowerCase();
+  const curTitle = String(currentSong?.title || '').trim().toLowerCase();
+  const cleanCurTitle = curTitle.replace(/[^a-z0-9]/g, '');
+  const curArtist = String(currentSong?.artist || currentSong?.channel || '').trim().toLowerCase();
+  const curGenre = String(currentSong?.genre || currentSong?.category || currentSong?.mood || '').trim().toLowerCase();
+
+  const allCandidates = [];
+  const seenIds = new Set();
+  if (curId) seenIds.add(curId);
+
+  try {
+    for (const stationKey of Object.keys(CURATED_STATION_TRACKS || {})) {
+      const list = CURATED_STATION_TRACKS[stationKey];
+      if (!Array.isArray(list)) continue;
+
+      for (const item of list) {
+        if (!item) continue;
+        const rawId = String(item.id || item.youtubeId || item.videoId || '').trim();
+        if (!rawId || seenIds.has(rawId.toLowerCase())) continue;
+
+        const rawTitle = String(item.title || '').trim().toLowerCase();
+        const cleanTitle = rawTitle.replace(/[^a-z0-9]/g, '');
+
+        // Exclude identical or duplicate title of current playing song
+        if (rawTitle === curTitle) continue;
+        if (cleanCurTitle.length >= 4 && cleanTitle === cleanCurTitle) continue;
+
+        const rawArtist = String(item.artist || item.channel || '').trim().toLowerCase();
+
+        let score = 0;
+        if (curArtist && rawArtist && (rawArtist.includes(curArtist) || curArtist.includes(rawArtist))) {
+          score += 20;
+        }
+        if (curGenre && (stationKey.toLowerCase().includes(curGenre) || curGenre.includes(stationKey.toLowerCase()))) {
+          score += 10;
+        }
+
+        // Check common words in title
+        if (curTitle.length > 3) {
+          const words = curTitle.split(/\s+/).filter(w => w.length > 3);
+          for (const w of words) {
+            if (rawTitle.includes(w)) {
+              score += 5;
+            }
+          }
+        }
+
+        // Varied score distribution
+        const charSum = rawId.split('').reduce((acc, c) => acc + c.charCodeAt(0), 0);
+        score += (charSum % 7);
+
+        allCandidates.push({
+          rawItem: item,
+          rawId,
+          score
+        });
+        seenIds.add(rawId.toLowerCase());
+      }
+    }
+  } catch (err) {
+    console.warn('[SuggestedForYou] Failed to collect catalog tracks for fallback:', err);
+  }
+
+  allCandidates.sort((a, b) => b.score - a.score);
+
+  const fallbackTracks = [];
+  for (const entry of allCandidates) {
+    if (fallbackTracks.length >= 10) break;
+    const item = entry.rawItem;
+    const songId = entry.rawId;
+
+    const sanitizedMeta = sanitizeTrackMetadata(item);
+    const thumb = getCleanThumbnail(item, songId);
+    if (!isThumbnailUrlFormatValid(thumb)) continue;
+
+    fallbackTracks.push({
+      ...item,
+      id: songId,
+      videoId: songId,
+      title: sanitizedMeta.title,
+      artist: sanitizedMeta.artist,
+      channel: sanitizedMeta.artist,
+      thumbnail: thumb,
+      coverArt: thumb,
+      duration: item.duration || '3:30',
+      url: item.url || `https://www.youtube.com/watch?v=${songId}`
+    });
+  }
+
+  return fallbackTracks;
+};
+
+const getCachedSuggestions = (trackKey) => {
+  if (!trackKey) return null;
+  if (suggestionsCache.has(trackKey)) {
+    return suggestionsCache.get(trackKey);
+  }
+  try {
+    const raw = sessionStorage.getItem(`loopra_similar_${trackKey}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        suggestionsCache.set(trackKey, parsed);
+        return parsed;
+      }
+    }
+  } catch (_) {}
+  return null;
+};
+
+const setCachedSuggestions = (trackKey, items) => {
+  if (!trackKey || !Array.isArray(items)) return;
+  suggestionsCache.set(trackKey, items);
+  try {
+    sessionStorage.setItem(`loopra_similar_${trackKey}`, JSON.stringify(items));
+  } catch (_) {}
+};
 
 export default function SuggestedForYouSection({
   currentSong,
@@ -17,8 +148,16 @@ export default function SuggestedForYouSection({
   const [suggestions, setSuggestions] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [cooldownRemaining, setCooldownRemaining] = useState(0);
   const abortControllerRef = useRef(null);
+  const lastFetchedKeyRef = useRef('');
 
+  const onSuggestionsLoadedRef = useRef(onSuggestionsLoaded);
+  useEffect(() => {
+    onSuggestionsLoadedRef.current = onSuggestionsLoaded;
+  });
+
+  // Extract clean primitive identifiers to avoid object reference churning
   const trackId = currentSong?.id || currentSong?.videoId || '';
   const trackTitle = currentSong?.title || '';
   const trackArtist = currentSong?.artist || currentSong?.channel || '';
@@ -28,27 +167,86 @@ export default function SuggestedForYouSection({
   const trackType = currentSong?.songType || currentSong?.type || '';
   const trackMovie = currentSong?.movie || currentSong?.album || '';
 
+  const primaryKey = String(trackId || trackTitle || '').trim().toLowerCase();
+
+  // Cooldown countdown timer when rate-limited
+  useEffect(() => {
+    if (cooldownRemaining <= 0) return;
+    const timer = setInterval(() => {
+      const now = Date.now();
+      if (now >= global429CooldownUntil) {
+        setCooldownRemaining(0);
+        setError(null);
+      } else {
+        setCooldownRemaining(Math.ceil((global429CooldownUntil - now) / 1000));
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [cooldownRemaining]);
+
   const fetchSuggestions = useCallback((forceRefresh = false) => {
-    if (!trackId && !trackTitle) {
+    if (!primaryKey) {
       setSuggestions([]);
       setLoading(false);
       setError(null);
       return;
     }
 
-    const cacheKey = `${trackId}_${trackTitle}_${trackArtist}_${trackGenre}_${trackMood}_${trackCategory}_${trackMovie}`;
-    if (!forceRefresh && suggestionsCache.has(cacheKey)) {
-      const cachedList = suggestionsCache.get(cacheKey) || [];
-      setSuggestions(cachedList);
-      setLoading(false);
-      setError(null);
-      if (typeof onSuggestionsLoaded === 'function') {
-        onSuggestionsLoaded(cachedList);
+    // 1. Check in-memory / session cache unless forced
+    if (!forceRefresh) {
+      const cachedList = getCachedSuggestions(primaryKey);
+      if (cachedList && cachedList.length > 0) {
+        setSuggestions(cachedList);
+        setLoading(false);
+        setError(null);
+        if (typeof onSuggestionsLoadedRef.current === 'function') {
+          onSuggestionsLoadedRef.current(cachedList);
+        }
+        return;
       }
+    }
+
+    // 2. HTTP 429 Cooldown / Backoff Guard: Stop hammering endpoint when rate-limited
+    const now = Date.now();
+    if (now < global429CooldownUntil) {
+      const remainingSec = Math.max(1, Math.ceil((global429CooldownUntil - now) / 1000));
+      setCooldownRemaining(remainingSec);
+      setLoading(false);
+      // Smoothly fall back to curated catalog so suggestions is never stuck empty
+      const catalogFallback = generateCatalogFallback(currentSong);
+      if (catalogFallback.length > 0) {
+        setSuggestions(catalogFallback);
+        setError(null);
+        if (typeof onSuggestionsLoadedRef.current === 'function') {
+          onSuggestionsLoadedRef.current(catalogFallback);
+        }
+        return;
+      }
+      setError(`Rate limit reached. Please wait ${remainingSec}s before retrying.`);
       return;
     }
 
-    // Cancel any in-flight request when track changes or retries
+    // 3. In-flight guard: If an identical request for this primaryKey is already running, await it
+    if (inFlightRequests.has(primaryKey)) {
+      setLoading(true);
+      inFlightRequests.get(primaryKey)
+        .then((items) => {
+          if (items && Array.isArray(items)) {
+            setSuggestions(items);
+            setError(null);
+            if (typeof onSuggestionsLoadedRef.current === 'function') {
+              onSuggestionsLoadedRef.current(items);
+            }
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          setLoading(false);
+        });
+      return;
+    }
+
+    // Cancel any previous in-flight request when track changes or retries
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
@@ -74,8 +272,22 @@ export default function SuggestedForYouSection({
 
     const endpointUrl = getApiUrl(`/api/recommendations/similar?${params.toString()}`);
 
-    fetch(endpointUrl, { signal: abortController.signal })
-      .then((res) => {
+    const fetchPromise = fetch(endpointUrl, { signal: abortController.signal })
+      .then(async (res) => {
+        if (res.status === 429) {
+          const retryHeader = res.headers.get('Retry-After');
+          const retrySec = retryHeader ? parseInt(retryHeader, 10) : 60;
+          const cooldownMs = (isNaN(retrySec) || retrySec <= 0 ? 60 : Math.min(retrySec, 120)) * 1000;
+          global429CooldownUntil = Date.now() + cooldownMs;
+          setCooldownRemaining(Math.ceil(cooldownMs / 1000));
+
+          // Return fallback immediately to avoid throwing error and leaving UI blank
+          const catalogFallback = generateCatalogFallback(currentSong);
+          if (catalogFallback.length > 0) {
+            return { items: catalogFallback, _isFallback: true };
+          }
+          throw new Error(`RATE_LIMIT_${Math.ceil(cooldownMs / 1000)}`);
+        }
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`);
         }
@@ -83,6 +295,16 @@ export default function SuggestedForYouSection({
       })
       .then((data) => {
         if (data && (Array.isArray(data.related) || Array.isArray(data.items))) {
+          // If already fallback
+          if (data._isFallback && Array.isArray(data.items)) {
+            setSuggestions(data.items);
+            setError(null);
+            if (typeof onSuggestionsLoadedRef.current === 'function') {
+              onSuggestionsLoadedRef.current(data.items);
+            }
+            return data.items;
+          }
+
           // Normalize current playing track properties for strict exclusion
           const currentId = String(trackId).toLowerCase().trim();
           const currentTitleLower = String(trackTitle).toLowerCase().trim();
@@ -95,7 +317,7 @@ export default function SuggestedForYouSection({
           const sanitizeGroup = (rawList) => {
             const cleaned = [];
             for (const item of (rawList || [])) {
-              const id = String(item.id || item.videoId || '').trim();
+              const id = String(item.id || item.videoId || item.youtubeId || '').trim();
               if (!id || seenIds.has(id.toLowerCase())) continue;
 
               const itemTitleLower = String(item.title || '').toLowerCase().trim();
@@ -116,6 +338,8 @@ export default function SuggestedForYouSection({
               const thumb = getCleanThumbnail(item, id);
               if (!isThumbnailUrlFormatValid(thumb)) continue;
 
+              const meta = sanitizeTrackMetadata(item);
+
               seenIds.add(id.toLowerCase());
               if (rootTitle.length >= 4) {
                 baseTitleVariantCounts.set(rootTitle, (baseTitleVariantCounts.get(rootTitle) || 0) + 1);
@@ -124,7 +348,13 @@ export default function SuggestedForYouSection({
                 ...item,
                 id,
                 videoId: id,
-                thumbnail: thumb
+                title: meta.title,
+                artist: meta.artist,
+                channel: meta.artist,
+                thumbnail: thumb,
+                coverArt: thumb,
+                duration: item.duration || '3:30',
+                url: item.url || `https://www.youtube.com/watch?v=${id}`
               });
             }
             return cleaned;
@@ -138,8 +368,7 @@ export default function SuggestedForYouSection({
           const rawDiscover = data.discover || (data.items || []).slice(5);
           let validDiscover = sanitizeGroup(rawDiscover).slice(0, 5);
 
-          // If either group has fewer than 5 items due to client-side thumbnail/title filtering,
-          // backfill from any unused valid candidates in data.items to ensure exactly 10 songs whenever available
+          // Backfill if needed
           if (validRelated.length + validDiscover.length < 10 && Array.isArray(data.items)) {
             const extraCandidates = sanitizeGroup(data.items);
             for (const candidate of extraCandidates) {
@@ -153,30 +382,82 @@ export default function SuggestedForYouSection({
           }
 
           // Progressive rendering: immediately publish validated suggestions
-          const combined = [...validRelated, ...validDiscover];
+          let combined = [...validRelated, ...validDiscover];
 
-          suggestionsCache.set(cacheKey, combined);
+          // If still less than 10, fill from curated catalog fallback
+          if (combined.length < 10) {
+            const fallbackList = generateCatalogFallback(currentSong);
+            for (const fb of fallbackList) {
+              const fbId = String(fb.id || fb.videoId || '').toLowerCase().trim();
+              if (fbId && !seenIds.has(fbId)) {
+                seenIds.add(fbId);
+                combined.push(fb);
+              }
+              if (combined.length >= 10) break;
+            }
+          }
+
+          setCachedSuggestions(primaryKey, combined);
           setSuggestions(combined);
           setError(null);
 
-          if (typeof onSuggestionsLoaded === 'function') {
-            onSuggestionsLoaded(combined);
+          if (typeof onSuggestionsLoadedRef.current === 'function') {
+            onSuggestionsLoadedRef.current(combined);
           }
+          return combined;
         } else {
+          const catalogFallback = generateCatalogFallback(currentSong);
+          if (catalogFallback.length > 0) {
+            setSuggestions(catalogFallback);
+            setError(null);
+            if (typeof onSuggestionsLoadedRef.current === 'function') {
+              onSuggestionsLoadedRef.current(catalogFallback);
+            }
+            return catalogFallback;
+          }
           setSuggestions([]);
+          return [];
         }
       })
       .catch((err) => {
         if (err.name === 'AbortError') return;
-        console.warn('[SuggestedForYou] Failed to fetch suggestions:', err.message);
-        setError('Failed to load suggestions');
+        const catalogFallback = generateCatalogFallback(currentSong);
+        if (catalogFallback.length > 0) {
+          setSuggestions(catalogFallback);
+          setError(null);
+          if (typeof onSuggestionsLoadedRef.current === 'function') {
+            onSuggestionsLoadedRef.current(catalogFallback);
+          }
+        } else if (err.message && err.message.startsWith('RATE_LIMIT_')) {
+          const sec = err.message.replace('RATE_LIMIT_', '');
+          setError(`Rate limit reached. Please wait ${sec}s before retrying.`);
+        } else {
+          console.warn('[SuggestedForYou] Failed to fetch suggestions:', err.message);
+          setError('Failed to load suggestions');
+        }
       })
       .finally(() => {
+        inFlightRequests.delete(primaryKey);
         setLoading(false);
       });
-  }, [trackId, trackTitle, trackArtist, trackGenre, trackMood, trackCategory, trackType, trackMovie, onSuggestionsLoaded]);
 
+    inFlightRequests.set(primaryKey, fetchPromise);
+  }, [primaryKey, trackId, trackTitle, trackArtist, trackGenre, trackMood, trackCategory, trackType, trackMovie, currentSong]);
+
+  // Clean effect driven strictly by primary primitive key changes
   useEffect(() => {
+    if (!primaryKey) {
+      setSuggestions([]);
+      setLoading(false);
+      setError(null);
+      return;
+    }
+
+    if (lastFetchedKeyRef.current === primaryKey && suggestions.length > 0) {
+      return;
+    }
+    lastFetchedKeyRef.current = primaryKey;
+
     fetchSuggestions(false);
 
     return () => {
@@ -184,7 +465,7 @@ export default function SuggestedForYouSection({
         abortControllerRef.current.abort();
       }
     };
-  }, [fetchSuggestions]);
+  }, [primaryKey, fetchSuggestions]);
 
   if (!currentSong) {
     return null;
@@ -213,9 +494,9 @@ export default function SuggestedForYouSection({
           <button
             type="button"
             onClick={() => fetchSuggestions(true)}
-            disabled={loading}
+            disabled={loading || cooldownRemaining > 0}
             className="p-1 rounded-md text-neutral-400 hover:text-white hover:bg-white/5 transition disabled:opacity-50"
-            title="Refresh suggestions"
+            title={cooldownRemaining > 0 ? `Rate limit cooldown active (${cooldownRemaining}s)` : "Refresh suggestions"}
             aria-label="Refresh suggestions"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-amber-400' : ''}`} />
@@ -243,14 +524,15 @@ export default function SuggestedForYouSection({
           <div className="w-full p-4 rounded-xl bg-neutral-900/40 border border-white/5 flex flex-col items-center justify-center text-center gap-2 my-1">
             <AlertCircle className="w-5 h-5 text-neutral-500" />
             <p className="text-xs text-neutral-400">
-              {error ? 'Unable to load song suggestions' : 'No relevant suggestions available'}
+              {error ? error : 'No relevant suggestions available'}
             </p>
             <button
               type="button"
               onClick={() => fetchSuggestions(true)}
-              className="mt-1 px-3 py-1 text-[11px] font-medium text-amber-400 hover:text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 rounded-lg transition"
+              disabled={cooldownRemaining > 0}
+              className="mt-1 px-3 py-1 text-[11px] font-medium text-amber-400 hover:text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 rounded-lg transition disabled:opacity-50"
             >
-              Try Again
+              {cooldownRemaining > 0 ? `Wait ${cooldownRemaining}s` : 'Try Again'}
             </button>
           </div>
         ) : (

@@ -50,6 +50,16 @@ export function createRateLimiter({
     res.setHeader('X-RateLimit-Reset', Math.ceil(bucket.resetTime / 1000));
 
     if (bucket.count > max) {
+      // Ensure CORS headers are attached on 429 responses so browsers never show misleading CORS errors
+      const origin = req.headers.origin;
+      if (origin) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Session-ID, X-Guest-ID, Accept, Origin');
+        res.setHeader('Access-Control-Expose-Headers', 'Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset');
+      }
+
       res.setHeader('Retry-After', Math.ceil((bucket.resetTime - now) / 1000));
       return res.status(429).json({
         error: message,

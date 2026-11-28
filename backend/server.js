@@ -124,9 +124,32 @@ const isOriginAllowed = (origin) => {
   const normalizedOrigin = origin.trim().replace(/\/+$/, '');
   if (allowedOrigins.includes(normalizedOrigin)) return true;
   if (/^https:\/\/(after-hours|loopra1?)[a-z0-9-]*\.vercel\.app$/.test(normalizedOrigin)) return true;
+  if (/^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(normalizedOrigin)) return true;
   if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(normalizedOrigin)) return true;
   return false;
 };
+
+// Universal CORS & Preflight Guard: Guarantees permissive CORS headers on EVERY response (including 429 and errors)
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (isOriginAllowed(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin || '*');
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, X-Requested-With, X-Session-ID, X-Guest-ID, Accept, Origin'
+    );
+    res.setHeader(
+      'Access-Control-Expose-Headers',
+      'Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset'
+    );
+  }
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(204);
+  }
+  next();
+});
 
 // Express CORS Configuration
 // HTTP Compression for fast responses and low bandwidth on Render
@@ -149,7 +172,8 @@ app.use(cors({
   },
   credentials: true,
   methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Session-ID'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Session-ID', 'X-Guest-ID', 'Accept', 'Origin'],
+  exposedHeaders: ['Retry-After', 'X-RateLimit-Limit', 'X-RateLimit-Remaining', 'X-RateLimit-Reset'],
   optionsSuccessStatus: 204
 }));
 
@@ -1348,21 +1372,29 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('room:member:kick', async ({ roomId, targetUserId, user }, callback) => {
+  socket.on('room:member:kick', async ({ roomId, targetUserId, user, requesterUser }, callback) => {
     try {
       if (!roomId || !targetUserId) return;
-      const res = await collaborativeRoomService.kickMember(roomId, targetUserId, user);
+      const res = await collaborativeRoomService.kickMember(roomId, targetUserId, user || requesterUser);
       io.to(`room_${roomId}`).emit('room:member:kicked', {
         roomId,
-        userId: targetUserId
+        userId: targetUserId,
+        targetUserId: targetUserId
       });
       io.to(`room_${roomId}`).emit('room:members:updated', {
         roomId,
-        members: res.members
+        members: res.members,
+        createdBy: res.room.createdBy
       });
       io.to(`room_${roomId}`).emit('room:activities:updated', {
         roomId,
         activities: res.room.activities
+      });
+      io.emit('room:updated', {
+        roomId: res.room.roomId,
+        status: res.room.status,
+        memberCount: res.members.length,
+        createdBy: res.room.createdBy
       });
       if (typeof callback === 'function') callback({ success: true, kickedUserId: targetUserId });
     } catch (err) {
@@ -3414,8 +3446,11 @@ app.use((err, req, res, next) => {
 
   const origin = req.headers.origin;
   if (isOriginAllowed(origin)) {
-    res.header('Access-Control-Allow-Origin', origin);
-    res.header('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, X-Session-ID, X-Guest-ID, Accept, Origin');
+    res.setHeader('Access-Control-Expose-Headers', 'Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset');
   }
   if (err.type === 'entity.too.large') {
     return res.status(413).json({ error: 'Payload too large to sync' });

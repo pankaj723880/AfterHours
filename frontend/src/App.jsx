@@ -195,13 +195,14 @@ export const socket = io(BACKEND_URL || (typeof window !== 'undefined' ? window.
     token: getInitialAuthToken()
   },
   query: { sessionId: getOrCreateSessionId() },
-  transports: ['polling', 'websocket'],
+  transports: ['websocket', 'polling'],
   withCredentials: true,
   reconnection: true,
-  reconnectionAttempts: 5,
-  reconnectionDelay: 2000,
-  reconnectionDelayMax: 10000,
-  timeout: 10000,
+  reconnectionAttempts: 8,
+  reconnectionDelay: 3000,
+  reconnectionDelayMax: 30000,
+  randomizationFactor: 0.5,
+  timeout: 15000,
   autoConnect: false,
 });
 
@@ -244,8 +245,12 @@ socket.on('connect', () => {
 
 socket.on('disconnect', (reason) => {
   if (reason === 'io server disconnect') {
-    // Reconnect manually if disconnected by server
-    socket.connect();
+    // Reconnect with backoff rather than immediately flooding the server
+    setTimeout(() => {
+      if (!socket.connected) {
+        socket.connect();
+      }
+    }, 5000);
   }
 });
 
@@ -2355,6 +2360,57 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
     currentSongRef.current = currentSong;
   }, [currentSong]);
 
+  // Helper: Safely synchronize mediaSession positionState with bounds checking
+  const syncMediaSessionPositionState = useCallback((pos, dur, rate = 1.0) => {
+    const duration = typeof dur === 'number' && !isNaN(dur) ? dur : (durationRef.current || 0);
+    const position = typeof pos === 'number' && !isNaN(pos) ? pos : (currentTimeRef.current || 0);
+    syncMediaSessionPosition(position, duration, rate);
+  }, []);
+
+  // Helper: Synchronous & robust MediaSession updater to ensure immediate notification bar / lock-screen sync
+  const updateMediaSessionImmediate = useCallback((track, playingState) => {
+    if (typeof window === 'undefined' || !track) return;
+    try {
+      const { title: cleanTitle, artist: cleanArtist } = sanitizeTrackMetadata(
+        track.title || 'Unknown Track',
+        track.artist || track.channel || cmsConfig?.branding?.siteName || "Loopra Artist"
+      );
+      const cleanAlbum = (track.album && typeof track.album === 'string' && track.album.trim())
+        ? track.album.trim().replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+        : "Loopra";
+
+      // 1. Android Native Background Audio Service / System Notification bridge sync
+      if (window.LoopraAndroid) {
+        try {
+          if (typeof window.LoopraAndroid.updateTrackInfo === 'function') {
+            window.LoopraAndroid.updateTrackInfo(cleanTitle, cleanArtist, Boolean(playingState));
+          } else if (typeof window.LoopraAndroid.setPlaybackState === 'function') {
+            window.LoopraAndroid.setPlaybackState(Boolean(playingState));
+          }
+        } catch (e) {
+          console.warn('[LoopraAndroid] Bridge sync error:', e);
+        }
+      }
+
+      // 2. Standard Web MediaSession API (Notification shade, lock screen, media control center)
+      if ('mediaSession' in navigator) {
+        const cleanArtworkList = getCleanMediaSessionArtwork(track);
+
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: cleanTitle,
+          artist: cleanArtist,
+          album: cleanAlbum,
+          artwork: cleanArtworkList
+        });
+
+        syncMediaSessionPlaybackState(playingState, true);
+        syncMediaSessionPositionState(currentTimeRef.current, durationRef.current, 1.0);
+      }
+    } catch (err) {
+      console.warn('[MediaSession] Error updating immediate metadata:', err);
+    }
+  }, [cmsConfig, syncMediaSessionPositionState]);
+
   const [isShuffle, setIsShuffle] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem('afterhours_shuffle') || 'false');
@@ -2845,8 +2901,14 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
   }, [activeRoom]);
   const [roomPlaylists, setRoomPlaylists] = useState([]);
   useEffect(() => {
-    if (!isPlaylistModalOpen || !authToken) return;
+    if (!isPlaylistModalOpen) return;
     let cancelled = false;
+
+    if (!authToken) {
+      if (activeRoom) setModalRooms([activeRoom]);
+      return;
+    }
+
     fetch(getApiUrl('/api/rooms'), {
       headers: { 'Authorization': `Bearer ${authToken}` }
     })
@@ -2894,6 +2956,9 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
   const [selectedRoomPlaylistForSong, setSelectedRoomPlaylistForSong] = useState(null);
   const [similarSongsTrack, setSimilarSongsTrack] = useState(null);
   const currentSuggestionsRef = useRef([]);
+  const handleSuggestionsLoaded = useCallback((items) => {
+    currentSuggestionsRef.current = items;
+  }, []);
 
   // Smart Queue State (Autoplay pool: 5 similar + 5 discovery)
   const [smartQueue, setSmartQueue] = useState(() => {
@@ -3654,8 +3719,9 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
   }, [authToken, user]);
 
   // Persistent Website Usage Tracking & Heartbeat (User-Isolated)
+  const userIdentifier = user?._id || user?.userId || user?.id || user?.username || '';
   useEffect(() => {
-    if (!authToken || !user) return;
+    if (!authToken || !userIdentifier) return;
 
     if (!websiteSessionIdRef.current) {
       websiteSessionIdRef.current = `ws_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
@@ -3678,7 +3744,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
       token: authToken,
       sessionId: websiteSessionIdRef.current,
       activeSecondsDelta: 1,
-      page: activeTab || 'home',
+      page: activeTabRef.current || 'home',
       deviceType: window.innerWidth < 768 ? 'mobile' : (window.innerWidth < 1024 ? 'tablet' : 'desktop'),
       isIdle: false
     });
@@ -3688,7 +3754,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
       if (!authToken || !websiteSessionIdRef.current) return;
       const isVisible = document.visibilityState === 'visible';
       const isRecentlyActive = (Date.now() - lastUserInteractionRef.current) < 90000;
-      const isActivelyListening = isPlaying;
+      const isActivelyListening = Boolean(isPlayingRef.current);
       const isIdle = !isRecentlyActive && !isActivelyListening;
       const activeDelta = (isVisible || isActivelyListening) && !isIdle ? 45 : 0;
 
@@ -3697,7 +3763,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
         token: authToken,
         sessionId: websiteSessionIdRef.current,
         activeSecondsDelta: activeDelta,
-        page: activeTab || 'home',
+        page: activeTabRef.current || 'home',
         deviceType: window.innerWidth < 768 ? 'mobile' : (window.innerWidth < 1024 ? 'tablet' : 'desktop'),
         isIdle
       });
@@ -3742,7 +3808,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
       window.removeEventListener('beforeunload', handleUnload);
       window.removeEventListener('pagehide', handleUnload);
     };
-  }, [authToken, user, isPlaying, activeTab]);
+  }, [authToken, userIdentifier]);
 
   const openAuthModal = useCallback(() => {
     if (isPlaying) {
@@ -5697,57 +5763,6 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
       setIsRepeat(false);
     }
   };
-
-  // Helper: Safely synchronize mediaSession positionState with bounds checking
-  const syncMediaSessionPositionState = useCallback((pos, dur, rate = 1.0) => {
-    const duration = typeof dur === 'number' && !isNaN(dur) ? dur : (durationRef.current || 0);
-    const position = typeof pos === 'number' && !isNaN(pos) ? pos : (currentTimeRef.current || 0);
-    syncMediaSessionPosition(position, duration, rate);
-  }, []);
-
-  // Helper: Synchronous & robust MediaSession updater to ensure immediate notification bar / lock-screen sync
-  const updateMediaSessionImmediate = useCallback((track, playingState) => {
-    if (typeof window === 'undefined' || !track) return;
-    try {
-      const { title: cleanTitle, artist: cleanArtist } = sanitizeTrackMetadata(
-        track.title || 'Unknown Track',
-        track.artist || track.channel || cmsConfig?.branding?.siteName || "Loopra Artist"
-      );
-      const cleanAlbum = (track.album && typeof track.album === 'string' && track.album.trim())
-        ? track.album.trim().replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
-        : "Loopra";
-
-      // 1. Android Native Background Audio Service / System Notification bridge sync
-      if (window.LoopraAndroid) {
-        try {
-          if (typeof window.LoopraAndroid.updateTrackInfo === 'function') {
-            window.LoopraAndroid.updateTrackInfo(cleanTitle, cleanArtist, Boolean(playingState));
-          } else if (typeof window.LoopraAndroid.setPlaybackState === 'function') {
-            window.LoopraAndroid.setPlaybackState(Boolean(playingState));
-          }
-        } catch (e) {
-          console.warn('[LoopraAndroid] Bridge sync error:', e);
-        }
-      }
-
-      // 2. Standard Web MediaSession API (Notification shade, lock screen, media control center)
-      if ('mediaSession' in navigator) {
-        const cleanArtworkList = getCleanMediaSessionArtwork(track);
-
-        navigator.mediaSession.metadata = new MediaMetadata({
-          title: cleanTitle,
-          artist: cleanArtist,
-          album: cleanAlbum,
-          artwork: cleanArtworkList
-        });
-
-        syncMediaSessionPlaybackState(playingState, true);
-        syncMediaSessionPositionState(currentTimeRef.current, durationRef.current, 1.0);
-      }
-    } catch (err) {
-      console.warn('[MediaSession] Error updating immediate metadata:', err);
-    }
-  }, [cmsConfig, syncMediaSessionPositionState]);
 
   // PWA & Standalone Web Audio Keep-Alive for OS Audio Focus Lock (Clean silent audio element preferred to avoid Web Audio buffer underruns & crackling)
   const startPwaAudioWakeLock = useCallback(() => {
@@ -8029,9 +8044,9 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
     setSelectedSongForPlaylist(null);
   };
 
-  const handleAddSongToRoomPlaylist = (targetRoomId, targetPlaylistId, song) => {
+  const handleAddSongToRoomPlaylist = async (targetRoomId, targetPlaylistId, song) => {
     const songToAdd = song || selectedSongForPlaylist;
-    if (!songToAdd || !targetRoomId || !targetPlaylistId) return;
+    if (!songToAdd || !targetRoomId) return;
 
     const formattedTrack = {
       ...songToAdd,
@@ -8039,49 +8054,63 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
       videoId: songToAdd.videoId || songToAdd.id
     };
 
-    // Optimistic local update of room playlists
-    setRoomPlaylists(prev => (prev || []).map(pl => {
-      if (pl.id === targetPlaylistId) {
-        const exists = (pl.songs || []).some(s => (s.id || s.videoId) === (formattedTrack.id || formattedTrack.videoId));
-        if (!exists) {
-          return { ...pl, songs: [...(pl.songs || []), formattedTrack] };
-        }
-      }
-      return pl;
-    }));
-
     // Emit over socket for instant real-time broadcast
     if (socket) {
-      socket.emit('room:playlist:add_song', {
-        roomId: targetRoomId,
-        playlistId: targetPlaylistId,
-        song: formattedTrack,
-        user
-      }, (resp) => {
-        if (resp?.alreadyExists) {
-          showToast('Track already in room playlist');
-        } else if (resp?.success) {
-          showToast(`Added to Room Playlist: "${resp.playlist?.name || 'Playlist'}"`);
+      try {
+        if (targetPlaylistId && targetPlaylistId !== 'default') {
+          socket.emit('room:playlist:add_song', {
+            roomId: targetRoomId,
+            playlistId: targetPlaylistId,
+            song: formattedTrack,
+            user
+          });
         }
-      });
+        socket.emit('room:queue:add', {
+          roomId: targetRoomId,
+          track: formattedTrack,
+          user
+        });
+      } catch (_) {}
     }
 
-    // Call REST endpoint for durable persistence
-    fetch(`/api/rooms/${encodeURIComponent(targetRoomId)}/playlists/${encodeURIComponent(targetPlaylistId)}/songs`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ song: formattedTrack, user })
-    })
-      .then(res => res.json())
-      .then(data => {
+    try {
+      const endpoint = (targetPlaylistId && targetPlaylistId !== 'default')
+        ? getApiUrl(`/api/rooms/${encodeURIComponent(targetRoomId)}/playlists/${encodeURIComponent(targetPlaylistId)}/songs`)
+        : getApiUrl(`/api/rooms/${encodeURIComponent(targetRoomId)}/songs`);
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {})
+        },
+        body: JSON.stringify({ song: formattedTrack, user })
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.success) {
         if (data?.alreadyExists) {
-          showToast('Track already in room playlist');
-        } else if (data?.success && data?.playlists) {
-          setRoomPlaylists(data.playlists);
-          showToast(`Added to Room Playlist`);
+          showToast(`"${formattedTrack.title}" is already in this Room`, 'warning');
+        } else {
+          showToast(`Added "${formattedTrack.title}" to Room`);
         }
-      })
-      .catch(() => {});
+        if (Array.isArray(data.playlists)) {
+          setRoomPlaylists(data.playlists);
+        }
+        if (activeRoom && String(activeRoom.roomId || activeRoom.id) === String(targetRoomId)) {
+          setActiveRoom(prev => prev ? {
+            ...prev,
+            playlists: data.playlists || prev.playlists,
+            queue: data.queue || prev.queue
+          } : prev);
+        }
+      } else {
+        const errMsg = data?.error || 'Failed to add song to Room';
+        showToast(errMsg, 'error');
+      }
+    } catch (err) {
+      showToast('Network error adding song to Room', 'error');
+    }
 
     setIsPlaylistModalOpen(false);
     setSelectedSongForPlaylist(null);
@@ -8146,54 +8175,104 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
     }
 
     let addedRooms = 0;
+    let alreadyPresentRooms = 0;
     let failedRooms = 0;
+    const addedRoomNames = [];
+    const alreadyPresentRoomNames = [];
+    const failedRoomErrors = [];
+
     if (selectedModalRoomIds.length > 0) {
       const availableRooms = modalRooms.length > 0 ? modalRooms : (activeRoom ? [activeRoom] : []);
       for (const chosenRoomId of selectedModalRoomIds) {
         const chosenRoom = availableRooms.find(rm => String(rm.roomId || rm.id) === String(chosenRoomId));
+        const roomName = chosenRoom?.name || 'Listening Room';
         try {
-          let targetPlId = chosenRoom?.playlists?.[0]?.id;
-          if (!targetPlId && activeRoom && String(activeRoom.roomId || activeRoom.id) === String(chosenRoomId)) {
-            targetPlId = roomPlaylists?.[0]?.id;
-          }
-          if (!targetPlId) {
-            const createRes = await fetch(getApiUrl(`/api/rooms/${encodeURIComponent(chosenRoomId)}/playlists`), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}` },
-              body: JSON.stringify({ name: 'Room Queue', description: 'Collaborative room tracks' })
-            });
-            const createData = await createRes.json().catch(() => ({}));
-            targetPlId = createData?.playlist?.id || createData?.id;
-          }
-          if (targetPlId) {
-            const addRes = await fetch(getApiUrl(`/api/rooms/${encodeURIComponent(chosenRoomId)}/playlists/${encodeURIComponent(targetPlId)}/songs`), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}` },
-              body: JSON.stringify({ song: songToAdd })
-            });
-            if (addRes.ok) {
-              addedRooms++;
+          const addRes = await fetch(getApiUrl(`/api/rooms/${encodeURIComponent(chosenRoomId)}/songs`), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {})
+            },
+            body: JSON.stringify({
+              song: songToAdd,
+              user
+            })
+          });
+
+          const data = await addRes.json().catch(() => ({}));
+
+          if (addRes.ok && data?.success) {
+            if (data?.alreadyExists) {
+              alreadyPresentRooms++;
+              alreadyPresentRoomNames.push(roomName);
             } else {
-              failedRooms++;
+              addedRooms++;
+              addedRoomNames.push(roomName);
+            }
+
+            // Real-time Socket.io broadcast to update other members in the room
+            if (socket) {
+              try {
+                if (data?.playlist?.id) {
+                  socket.emit('room:playlist:add_song', {
+                    roomId: chosenRoomId,
+                    playlistId: data.playlist.id,
+                    song: songToAdd,
+                    user
+                  });
+                }
+                socket.emit('room:queue:add', {
+                  roomId: chosenRoomId,
+                  track: songToAdd,
+                  user
+                });
+              } catch (_) {}
+            }
+
+            // If the user currently has this room open, update active room state immediately
+            if (activeRoom && String(activeRoom.roomId || activeRoom.id) === String(chosenRoomId)) {
+              if (Array.isArray(data.playlists)) {
+                setRoomPlaylists(data.playlists);
+              }
+              setActiveRoom(prev => prev ? {
+                ...prev,
+                playlists: data.playlists || prev.playlists,
+                queue: data.queue || prev.queue
+              } : prev);
             }
           } else {
             failedRooms++;
+            const errMsg = data?.error || `Failed to add song to Room "${roomName}"`;
+            failedRoomErrors.push(errMsg);
           }
         } catch (_) {
           failedRooms++;
+          failedRoomErrors.push(`Network error connecting to Room "${roomName}"`);
         }
       }
     }
 
     const totalAdded = addedPlaylists + addedRooms;
-    if (totalAdded > 0 && alreadyPresentPlaylists > 0) {
-      showToast?.(`Added to ${totalAdded} target(s); ${alreadyPresentPlaylists} already had this track`);
-    } else if (totalAdded > 0) {
-      showToast?.(`Added to ${totalAdded} selected target${totalAdded === 1 ? '' : 's'}`);
-    } else if (alreadyPresentPlaylists > 0 && failedRooms === 0) {
-      showToast?.('Track already in selected playlist(s)');
-    } else if (failedRooms > 0) {
-      showToast?.('Failed to add song to selected room(s)', 'error');
+    const totalAlready = alreadyPresentPlaylists + alreadyPresentRooms;
+
+    if (totalAdded > 0) {
+      const parts = [];
+      if (addedPlaylists > 0) parts.push(`${addedPlaylists} playlist${addedPlaylists === 1 ? '' : 's'}`);
+      if (addedRooms > 0) parts.push(`Room "${addedRoomNames.join(', ')}"`);
+      showToast?.(`Added "${songToAdd.title}" to ${parts.join(' and ')}`);
+    }
+
+    if (totalAlready > 0 && totalAdded === 0 && failedRooms === 0) {
+      if (alreadyPresentRoomNames.length > 0) {
+        showToast?.(`"${songToAdd.title}" is already in Room "${alreadyPresentRoomNames.join(', ')}"`, 'warning');
+      } else {
+        showToast?.('Track already in selected playlist(s)', 'warning');
+      }
+    }
+
+    if (failedRooms > 0) {
+      const errDetail = failedRoomErrors.length > 0 ? failedRoomErrors[0] : 'Failed to add song to selected room(s)';
+      showToast?.(errDetail, 'error');
     }
 
     setIsSavingPlaylistTargets(false);
@@ -11485,18 +11564,47 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                                 <Icon name="list" className="w-7 h-7" />
                               </div>
                             )}
-                        }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeletePlaylist(pl.id);
-                            }}
-                            className="p-1 rounded-lg bg-neutral-800/90 hover:bg-red-500/20 text-neutral-400 hover:text-red-400 border border-neutral-700/60 transition"
-                            title="Delete Playlist"
-                            aria-label="Delete Playlist"
-                          >
-                            <Icon name="trash" className="w-3 h-3" />
-                          </button>
+                          </div>
+
+                          {/* Bottom: Name & Tracks count */}
+                          <div className="relative z-10">
+                            <h3 className="font-bold text-white text-sm truncate w-full group-hover:text-amber-300 transition">{pl.name}</h3>
+                            <p className="text-[10px] text-neutral-400 mt-0.5">{pl.songs.length} tracks</p>
+                          </div>
                         </div>
+                      );
+                    })}
+                  </div>
+                </>
+              ) : (
+                /* Original V1 Playlist Grid Layout */
+                <>
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <h2 className="text-2xl font-display font-extrabold tracking-tight text-white">Your Playlists</h2>
+                  </div>
+                  
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4 mt-6">
+                    <div 
+                      onClick={openCreatePlaylistModal}
+                      className="p-4 rounded-2xl border border-dashed border-neutral-700 bg-neutral-900/30 hover:bg-neutral-800/50 active:scale-[0.98] cursor-pointer flex flex-col items-center justify-center gap-3 transition group text-center aspect-square"
+                    >
+                      <div className="w-16 h-16 rounded-2xl bg-neutral-800/50 group-hover:bg-amber-500/20 text-neutral-500 group-hover:text-amber-500 flex items-center justify-center transition">
+                        <Icon name="plus" className="w-8 h-8" />
+                      </div>
+                      <div>
+                        <h3 className="font-bold text-white text-sm truncate w-full">Create Playlist</h3>
+                        <p className="text-[10px] text-neutral-400 mt-0.5">New folder</p>
+                      </div>
+                    </div>
+                    {playlists.map(pl => (
+                      <div 
+                        key={pl.id} 
+                        onClick={() => {
+                          setSelectedPlaylistForView(pl);
+                          handleStationSelect('playlists', { id: pl.id });
+                        }}
+                        className="p-4 rounded-2xl bg-neutral-900/40 hover:bg-neutral-800/60 border border-neutral-800/60 hover:border-amber-500/30 transition cursor-pointer flex flex-col items-center justify-center gap-3 text-center group aspect-square"
+                      >
                         <div className="w-16 h-16 rounded-2xl bg-neutral-800 group-hover:bg-amber-500/20 text-neutral-500 group-hover:text-amber-500 flex items-center justify-center transition">
                           <Icon name="list" className="w-8 h-8" />
                         </div>
@@ -12663,9 +12771,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                   onPlaySong={playSong}
                   onAddToQueue={addToQueue}
                   queue={queue}
-                  onSuggestionsLoaded={(items) => {
-                    currentSuggestionsRef.current = items;
-                  }}
+                  onSuggestionsLoaded={handleSuggestionsLoaded}
                 />
                 </Suspense>
               </div>
@@ -13065,6 +13171,10 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                     const rId = String(rm.roomId || rm.id);
                     const isActive = activeRoom && String(activeRoom.roomId || activeRoom.id) === rId;
                     const isChecked = selectedModalRoomIds.includes(rId);
+                    const songId = selectedSongForPlaylist?.id || selectedSongForPlaylist?.videoId;
+                    const isAlreadyInRoom = isActive && Boolean(
+                      songId && (roomPlaylists || []).some(pl => (pl.songs || []).some(s => (s.id || s.videoId) === songId))
+                    );
                     return (
                       <label
                         key={rId}
@@ -13087,11 +13197,15 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                           />
                           <span className="truncate font-medium">{rm.name || 'Listening Room'}</span>
                         </div>
-                        {isActive && (
+                        {isAlreadyInRoom ? (
+                          <span className="text-[10px] font-semibold text-emerald-400 shrink-0">
+                            Already in Room
+                          </span>
+                        ) : isActive ? (
                           <span className="text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 shrink-0">
                             Active
                           </span>
-                        )}
+                        ) : null}
                       </label>
                     );
                   })}

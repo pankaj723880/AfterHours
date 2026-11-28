@@ -82,10 +82,30 @@ export default function AddToPlaylistModal({
         {/* Content list */}
         {selectedTab === 'room' && activeRoom ? (
           <div className="max-h-60 overflow-y-auto divide-y divide-neutral-800/50 mb-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (onAddToRoomPlaylist) {
+                  onAddToRoomPlaylist(activeRoom.roomId || activeRoom.id, 'default', song);
+                }
+                onClose();
+              }}
+              className="w-full flex items-center justify-between p-3 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 rounded-xl transition-colors text-left group mb-2"
+            >
+              <div>
+                <p className="text-xs font-semibold text-amber-300 transition">
+                  + Add to Room Songs & Queue
+                </p>
+                <p className="text-[11px] text-neutral-400">
+                  Live collaborative room playback
+                </p>
+              </div>
+              <Plus className="w-4 h-4 text-amber-400" />
+            </button>
             {(!roomPlaylists || roomPlaylists.length === 0) ? (
-              <div className="text-center py-6 text-neutral-500 text-xs">
-                <p>No room playlists available.</p>
-                <p className="mt-1 text-neutral-600">Create one inside the Listening Room first.</p>
+              <div className="text-center py-4 text-neutral-400 text-xs">
+                <p>No extra playlists in this room.</p>
+                <p className="mt-1 text-neutral-500 text-[11px]">Use the button above to add to Room Songs.</p>
               </div>
             ) : (
               roomPlaylists.map((pl) => {

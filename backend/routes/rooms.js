@@ -157,8 +157,8 @@ router.post('/join', authenticateToken, async (req, res) => {
   }
 });
 
-// GET /api/rooms/:roomId - Get full room details & playlists (strictly requires authentication)
-router.get('/:roomId', authenticateToken, async (req, res) => {
+// GET /api/rooms/:roomId - Get full room details & playlists (optional authentication for guests)
+router.get('/:roomId', optionalAuth, async (req, res) => {
   try {
     const room = await collaborativeRoomService.getRoom(req.params.roomId);
     if (!room) {
@@ -251,6 +251,147 @@ router.post('/:roomId/playlists', optionalAuth, async (req, res) => {
   }
 });
 
+// POST /api/rooms/:roomId/songs - Universal endpoint to add a song to a room (auto-targets existing playlist or creates default, enqueues to queue, and broadcasts)
+router.post('/:roomId/songs', optionalAuth, async (req, res) => {
+  try {
+    const { song, playlistId } = req.body;
+    const user = req.user || req.body?.user;
+    if (!song) {
+      return res.status(400).json({ success: false, error: 'Song object is required' });
+    }
+
+    const room = await collaborativeRoomService.getRoom(req.params.roomId);
+    if (!room) {
+      return res.status(404).json({ success: false, error: 'Room not found' });
+    }
+
+    // Permission and membership validation
+    const uid = user?._id?.toString?.() || user?.userId || 'guest';
+    const isHost = room.createdBy?.userId === uid;
+    const isCoHost = (room.members || []).some(m => String(m.userId) === uid && (m.role === 'co-host' || m.role === 'dj'));
+    const isMember = (room.members || []).some(m => String(m.userId) === uid);
+
+    if (room.isPublic === false && !isHost && !isCoHost && !isMember) {
+      return res.status(403).json({
+        success: false,
+        error: 'You must join this room before adding songs to it'
+      });
+    }
+
+    if (room.permissionMode === 'host_only' && !isHost && !isCoHost) {
+      return res.status(403).json({
+        success: false,
+        error: 'Only room host and co-hosts can add tracks in this room'
+      });
+    }
+
+    collaborativeRoomService.normalizeRoomState(room);
+
+    // Identify target playlist: requested playlistId, or first existing playlist, or create default playlist
+    let targetPlaylist = null;
+    if (playlistId && playlistId !== 'default') {
+      targetPlaylist = (room.playlists || []).find(p => p.id === playlistId);
+    }
+    if (!targetPlaylist && room.playlists && room.playlists.length > 0) {
+      targetPlaylist = room.playlists[0];
+    }
+    if (!targetPlaylist) {
+      const created = await collaborativeRoomService.createPlaylist(room.roomId, {
+        name: `${room.name || 'Room'} Tracks`,
+        description: 'Collaborative room playlist',
+        user
+      });
+      targetPlaylist = created.playlist;
+    }
+
+    const result = await collaborativeRoomService.addSongToPlaylist(
+      room.roomId,
+      targetPlaylist.id,
+      song,
+      user
+    );
+
+    // Also enqueue track into room queue if permission allows
+    let queueResult = null;
+    try {
+      if (room.permissionMode !== 'host_only' || isHost || isCoHost) {
+        queueResult = await collaborativeRoomService.addQueueTrack(room.roomId, { track: song, user }).catch(() => null);
+      }
+    } catch (_) {}
+
+    const io = req.app.get('io');
+    if (io && result.room) {
+      io.to(`room_${result.room.roomId}`).emit('room:playlist:updated', {
+        roomId: result.room.roomId,
+        playlists: result.room.playlists,
+        type: 'song_added',
+        playlistId: targetPlaylist.id,
+        song: result.song
+      });
+      io.to(`room_${result.room.roomId}`).emit('room:activities:updated', {
+        roomId: result.room.roomId,
+        activities: result.room.activities
+      });
+      if (queueResult?.queue) {
+        io.to(`room_${result.room.roomId}`).emit('room:queue:updated', {
+          roomId: result.room.roomId,
+          queue: queueResult.queue
+        });
+      }
+    }
+
+    if (result.alreadyExists) {
+      return res.status(200).json({
+        success: true,
+        alreadyExists: true,
+        message: `"${song.title || 'Track'}" is already in Room "${room.name || 'Room'}"`,
+        playlists: result.room.playlists,
+        playlist: targetPlaylist,
+        queue: queueResult?.queue || result.room.queue
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      alreadyExists: false,
+      message: `Added "${song.title || 'Track'}" to Room "${room.name || 'Room'}"`,
+      playlists: result.room.playlists,
+      playlist: result.playlist,
+      song: result.song,
+      queue: queueResult?.queue || result.room.queue
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: 'Failed to add song to room: ' + err.message });
+  }
+});
+
+// POST /api/rooms/:roomId/queue - Add a song to the collaborative room queue
+router.post('/:roomId/queue', optionalAuth, async (req, res) => {
+  try {
+    const { track, song } = req.body;
+    const songToAdd = track || song;
+    const user = req.user || req.body?.user;
+    if (!songToAdd) {
+      return res.status(400).json({ success: false, error: 'Track/song object is required' });
+    }
+    const result = await collaborativeRoomService.addQueueTrack(req.params.roomId, { track: songToAdd, user });
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`room_${req.params.roomId}`).emit('room:queue:updated', {
+        roomId: req.params.roomId,
+        queue: result.queue
+      });
+      io.to(`room_${req.params.roomId}`).emit('room:activities:updated', {
+        roomId: req.params.roomId,
+        activities: result.room.activities
+      });
+    }
+    res.json({ success: true, queue: result.queue, queueItem: result.queueItem });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
 // POST /api/rooms/:roomId/playlists/:playlistId/songs - Add a song to a room playlist
 router.post('/:roomId/playlists/:playlistId/songs', optionalAuth, async (req, res) => {
   try {
@@ -263,10 +404,12 @@ router.post('/:roomId/playlists/:playlistId/songs', optionalAuth, async (req, re
     );
 
     if (result.alreadyExists) {
-      return res.status(409).json({
-        success: false,
+      return res.status(200).json({
+        success: true,
         alreadyExists: true,
-        message: 'Song is already in this room playlist'
+        message: 'Song is already in this room playlist',
+        playlist: result.playlist,
+        playlists: result.room?.playlists
       });
     }
 
@@ -445,6 +588,71 @@ router.put('/:roomId/members/:targetUserId/role', optionalAuth, async (req, res)
   }
 });
 
+// POST /api/rooms/:roomId/remove-member - Remove member (host only)
+router.post('/:roomId/remove-member', optionalAuth, async (req, res) => {
+  try {
+    const { roomId } = req.params;
+    const targetUserId = req.body?.targetUserId || req.body?.userId;
+    const user = req.user || req.body?.requesterUser || req.body?.user || {
+      userId: req.body?.requesterUserId || req.headers['x-guest-id'] || req.headers['x-session-id']
+    };
+
+    if (!targetUserId) {
+      return res.status(400).json({ success: false, error: 'Target user ID is required' });
+    }
+
+    const room = await collaborativeRoomService.getRoom(roomId);
+    if (!room) {
+      return res.status(404).json({ success: false, error: 'Room not found' });
+    }
+
+    const requesterId = String(user?._id || user?.userId || user?.id || '').trim();
+    const hostId = String(room.createdBy?.userId || '').trim();
+    const requesterMember = (room.members || []).find(m => String(m.userId || '').trim() === requesterId);
+    const isHost = (hostId && requesterId && hostId === requesterId) ||
+                   (requesterMember && collaborativeRoomService.normalizeRole(requesterMember.role) === 'host');
+
+    if (!isHost) {
+      return res.status(403).json({ success: false, error: 'Only the room Host can remove members' });
+    }
+
+    if (String(targetUserId).trim() === requesterId) {
+      return res.status(400).json({ success: false, error: 'Host cannot remove oneself from the room' });
+    }
+
+    const result = await collaborativeRoomService.removeMember(roomId, targetUserId, user);
+
+    const io = req.app.get('io');
+    if (io && result.room) {
+      io.to(`room_${result.room.roomId}`).emit('room:member:kicked', {
+        roomId: result.room.roomId,
+        userId: targetUserId,
+        targetUserId: targetUserId
+      });
+      io.to(`room_${result.room.roomId}`).emit('room:members:updated', {
+        roomId: result.room.roomId,
+        members: result.members,
+        createdBy: result.room.createdBy
+      });
+      io.to(`room_${result.room.roomId}`).emit('room:activities:updated', {
+        roomId: result.room.roomId,
+        activities: result.room.activities
+      });
+      io.emit('room:updated', {
+        roomId: result.room.roomId,
+        status: result.room.status,
+        memberCount: result.members.length,
+        createdBy: result.room.createdBy
+      });
+    }
+
+    res.json({ success: true, ...result });
+  } catch (err) {
+    const status = err.message?.includes('Only Host') ? 403 : (err.message?.includes('Cannot') || err.message?.includes('not found') ? 400 : 500);
+    res.status(status).json({ success: false, error: err.message || 'Failed to remove member' });
+  }
+});
+
 // DELETE /api/rooms/:roomId/members/:targetUserId - Remove member
 router.delete('/:roomId/members/:targetUserId', optionalAuth, async (req, res) => {
   try {
@@ -453,15 +661,32 @@ router.delete('/:roomId/members/:targetUserId', optionalAuth, async (req, res) =
 
     const io = req.app.get('io');
     if (io && result.room) {
+      io.to(`room_${result.room.roomId}`).emit('room:member:kicked', {
+        roomId: result.room.roomId,
+        userId: req.params.targetUserId,
+        targetUserId: req.params.targetUserId
+      });
       io.to(`room_${result.room.roomId}`).emit('room:members:updated', {
         roomId: result.room.roomId,
-        members: result.members
+        members: result.members,
+        createdBy: result.room.createdBy
+      });
+      io.to(`room_${result.room.roomId}`).emit('room:activities:updated', {
+        roomId: result.room.roomId,
+        activities: result.room.activities
+      });
+      io.emit('room:updated', {
+        roomId: result.room.roomId,
+        status: result.room.status,
+        memberCount: result.members.length,
+        createdBy: result.room.createdBy
       });
     }
 
     res.json({ success: true, ...result });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to remove member: ' + err.message });
+    const status = err.message?.includes('Only Host') ? 403 : (err.message?.includes('Cannot') || err.message?.includes('not found') ? 400 : 500);
+    res.status(status).json({ success: false, error: 'Failed to remove member: ' + err.message });
   }
 });
 

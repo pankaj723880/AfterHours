@@ -54,6 +54,33 @@ export const normalizeRoomTrack = (raw) => {
   };
 };
 
+const STORAGE_KEY_ROOMS_CACHE = 'loopra_cached_rooms';
+const STORAGE_KEY_LEFT_ROOMS_CACHE = 'loopra_cached_left_rooms';
+const STORAGE_KEY_ARCHIVED_ROOMS_CACHE = 'loopra_cached_archived_rooms';
+
+const loadCachedRooms = (key) => {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = sessionStorage.getItem(key) || localStorage.getItem(key);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed;
+      }
+    }
+  } catch (_) {}
+  return [];
+};
+
+const saveCachedRooms = (key, list) => {
+  if (typeof window === 'undefined' || !Array.isArray(list)) return;
+  try {
+    const serialized = JSON.stringify(list);
+    sessionStorage.setItem(key, serialized);
+    localStorage.setItem(key, serialized);
+  } catch (_) {}
+};
+
 const loadDeletedRoomIds = () => {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_DELETED_ROOMS);
@@ -100,10 +127,11 @@ export default function ListeningRoomsView({
 }) {
   const { isVisible: isUiVisible } = useUiConfig();
   const [deletedRoomIds, setDeletedRoomIds] = useState(loadDeletedRoomIds);
-  const [rooms, setRooms] = useState([]);
-  const [leftRooms, setLeftRooms] = useState([]);
-  const [archivedRooms, setArchivedRooms] = useState([]);
-  const [isLoadingRooms, setIsLoadingRooms] = useState(false);
+  // Render cached rooms immediately on mount to prevent waiting
+  const [rooms, setRooms] = useState(() => loadCachedRooms(STORAGE_KEY_ROOMS_CACHE));
+  const [leftRooms, setLeftRooms] = useState(() => loadCachedRooms(STORAGE_KEY_LEFT_ROOMS_CACHE));
+  const [archivedRooms, setArchivedRooms] = useState(() => loadCachedRooms(STORAGE_KEY_ARCHIVED_ROOMS_CACHE));
+  const [isLoadingRooms, setIsLoadingRooms] = useState(() => loadCachedRooms(STORAGE_KEY_ROOMS_CACHE).length === 0);
   const [filterTab, setFilterTab] = useState('all'); // 'all' | 'created' | 'joined' | 'left' | 'archived'
   const [roomToDelete, setRoomToDelete] = useState(null); // Host confirmation modal for room permanent deletion
   const [isDeletingRoom, setIsDeletingRoom] = useState(false);
@@ -240,7 +268,7 @@ export default function ListeningRoomsView({
   const isHost = userRole === 'host';
   const isCoHost = userRole === 'co-host' || isHost;
 
-  // Refresh rooms from backend
+  // Refresh rooms from backend in parallel without blocking on socket or cold starts
   const refreshRooms = () => {
     if (!token) {
       setRooms([]);
@@ -250,10 +278,17 @@ export default function ListeningRoomsView({
       return;
     }
 
-    setIsLoadingRooms(true);
+    // Only set loading if no cached rooms are currently visible
+    setRooms(prev => {
+      if (!prev || prev.length === 0) {
+        setIsLoadingRooms(true);
+      }
+      return prev;
+    });
+
     const currentDeleted = loadDeletedRoomIds();
     
-    // Fetch active user rooms
+    // Fetch active user rooms in parallel
     fetch(getApiUrl('/api/rooms'), { headers: authHeaders })
       .then(res => res.json())
       .then(data => {
@@ -264,6 +299,7 @@ export default function ListeningRoomsView({
             return !r.isDeleted && r.status !== 'deleted' && !currentDeleted.includes(id) && (!code || !currentDeleted.includes(code));
           });
           setRooms(valid);
+          saveCachedRooms(STORAGE_KEY_ROOMS_CACHE, valid);
         }
       })
       .catch(() => {})
@@ -280,6 +316,7 @@ export default function ListeningRoomsView({
             return !r.isDeleted && r.status !== 'deleted' && !currentDeleted.includes(id) && (!code || !currentDeleted.includes(code));
           });
           setLeftRooms(valid);
+          saveCachedRooms(STORAGE_KEY_LEFT_ROOMS_CACHE, valid);
           const pendingIds = valid.filter(r => r.hasPendingRequest).map(r => r.roomId || r.id);
           setPendingRejoinRoomIds(prev => Array.from(new Set([...prev, ...pendingIds])));
         }
@@ -297,6 +334,7 @@ export default function ListeningRoomsView({
             return !r.isDeleted && r.status !== 'deleted' && !currentDeleted.includes(id) && (!code || !currentDeleted.includes(code));
           });
           setArchivedRooms(valid);
+          saveCachedRooms(STORAGE_KEY_ARCHIVED_ROOMS_CACHE, valid);
         }
       })
       .catch(() => {});
@@ -435,7 +473,13 @@ export default function ListeningRoomsView({
     };
 
     const handleMemberKicked = (data) => {
-      if (data?.targetUserId === currentUserId) {
+      const kickedId = data?.targetUserId || data?.userId;
+      const isTarget = kickedId && (
+        String(kickedId) === String(currentUserId) ||
+        String(kickedId) === String(user?.username) ||
+        String(kickedId) === String(user?._id)
+      );
+      if (isTarget) {
         if (showToast) showToast('You were removed from the room by the host', 'warning');
         handleLeave();
       }
@@ -647,6 +691,43 @@ export default function ListeningRoomsView({
       }
     };
 
+    const handleRoomUpdated = (data) => {
+      if (!data || !data.room) return;
+      const incoming = data.room;
+      const rId = incoming.roomId || incoming.id;
+      if (!rId) return;
+
+      const currentDeleted = loadDeletedRoomIds();
+      if (incoming.isDeleted || incoming.status === 'deleted' || currentDeleted.includes(rId) || (incoming.code && currentDeleted.includes(incoming.code))) {
+        setRooms(prev => {
+          const updated = (prev || []).filter(r => (r.roomId || r.id) !== rId);
+          saveCachedRooms(STORAGE_KEY_ROOMS_CACHE, updated);
+          return updated;
+        });
+        return;
+      }
+
+      setRooms(prev => {
+        const list = prev || [];
+        const idx = list.findIndex(r => (r.roomId || r.id) === rId);
+        let updated;
+        if (idx !== -1) {
+          updated = [...list];
+          updated[idx] = { ...updated[idx], ...incoming };
+        } else {
+          updated = [incoming, ...list];
+        }
+        saveCachedRooms(STORAGE_KEY_ROOMS_CACHE, updated);
+        return updated;
+      });
+    };
+
+    const handleSocketConnect = () => {
+      refreshRooms();
+    };
+
+    socket.on('room:updated', handleRoomUpdated);
+    socket.on('connect', handleSocketConnect);
     socket.on('room:state', handleRoomState);
     socket.on('room:members:updated', handleMembersUpdated);
     socket.on('room:member:status', handleMemberStatus);
@@ -671,6 +752,8 @@ export default function ListeningRoomsView({
     socket.on('room:playback:sync', handleRoomPlaybackSync);
 
     return () => {
+      socket.off('room:updated', handleRoomUpdated);
+      socket.off('connect', handleSocketConnect);
       socket.off('room:state', handleRoomState);
       socket.off('room:members:updated', handleMembersUpdated);
       socket.off('room:member:status', handleMemberStatus);
@@ -862,6 +945,10 @@ export default function ListeningRoomsView({
         headers: authHeaders,
         body: JSON.stringify({ roomCode: target, code: target, roomId: target })
       });
+      if (res.status === 502) {
+        if (showToast) showToast('Server gateway error (502). Please retry joining in a moment.', 'error');
+        return;
+      }
       const data = await res.json();
       if (res.ok && data.success && data.room) {
         if (setActiveRoom) setActiveRoom(data.room);
@@ -884,7 +971,7 @@ export default function ListeningRoomsView({
         return;
       }
     } catch (e) {
-      if (showToast) showToast('Room not found or network error', 'error');
+      if (showToast) showToast('Network or CORS error joining room. Please check your connection and retry.', 'error');
     } finally {
       setIsJoiningRoom(false);
       inFlightJoinRef.current = false;
@@ -1720,22 +1807,78 @@ export default function ListeningRoomsView({
   };
 
   // 11. Kick member
-  const handleKickMember = (targetUserId) => {
+  const handleKickMember = async (targetUserId, targetName = 'Listener') => {
     if (!activeRoom || !isHost) return;
+    if (!targetUserId) return;
     const rId = activeRoom.roomId || activeRoom.id;
 
-    if (socket) {
-      socket.emit('room:member:kick', {
-        roomId: rId,
-        targetUserId,
-        requesterUser: user
+    if (String(targetUserId) === String(currentUserId)) {
+      if (showToast) showToast('You cannot remove yourself as host', 'warning');
+      return;
+    }
+
+    // Optimistically remove from participants list immediately
+    setParticipants(prev => (prev || []).filter(m => (m.userId || m.socketId || m.username) !== targetUserId));
+    setActiveRoom(prev => {
+      if (!prev) return prev;
+      const updatedMembers = (prev.members || []).filter(m => (m.userId || m.socketId || m.username) !== targetUserId);
+      return {
+        ...prev,
+        members: updatedMembers,
+        memberCount: updatedMembers.length
+      };
+    });
+
+    try {
+      const res = await fetch(getApiUrl(`/api/rooms/${encodeURIComponent(rId)}/remove-member`), {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          targetUserId,
+          userId: currentUserId,
+          requesterUser: user
+        })
       });
-    } else {
-      fetch(getApiUrl(`/api/rooms/${encodeURIComponent(rId)}/members/${encodeURIComponent(targetUserId)}`), {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ requesterUser: user })
-      }).catch(() => {});
+
+      if (res.status === 502) {
+        if (showToast) showToast('Server gateway error (502). Please retry removing the listener.', 'error');
+        refreshRooms();
+        return;
+      }
+
+      if (!res.ok) {
+        let errMsg = 'Failed to remove listener';
+        try {
+          const errData = await res.json();
+          errMsg = errData?.error || errMsg;
+        } catch (_) {}
+        if (showToast) showToast(errMsg, 'error');
+        refreshRooms();
+        return;
+      }
+
+      const data = await res.json();
+      if (data?.success) {
+        if (showToast) showToast(`Removed ${targetName} from the room`, 'info');
+      }
+
+      // Also emit via socket to guarantee immediate real-time sync across connected peers
+      if (socket) {
+        socket.emit('room:member:kick', {
+          roomId: rId,
+          targetUserId,
+          requesterUser: user,
+          user
+        });
+      }
+    } catch (err) {
+      console.error('[ListeningRooms] Error removing member:', err);
+      if (err?.name === 'TypeError' || (err?.message && err.message.toLowerCase().includes('failed to fetch'))) {
+        if (showToast) showToast('Network or CORS error while removing listener. Please check your connection.', 'error');
+      } else {
+        if (showToast) showToast(`Failed to remove listener: ${err.message}`, 'error');
+      }
+      refreshRooms();
     }
   };
 
@@ -1767,9 +1910,14 @@ export default function ListeningRoomsView({
       try {
         const res = await fetch(getApiUrl(`/api/rooms/${encodeURIComponent(rId)}/privacy`), {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders,
           body: JSON.stringify({ isPublic: nextVal, user })
         });
+        if (res.status === 502) {
+          setActiveRoom(prev => prev ? { ...prev, isPublic: !nextVal } : prev);
+          if (showToast) showToast('Server gateway error (502). Please retry updating room privacy.', 'error');
+          return;
+        }
         const data = await res.json();
         if (res.ok && data.success) {
           if (showToast) showToast(`Room is now ${data.isPublic ? 'Public' : 'Invite-Only'}`);
@@ -1779,7 +1927,7 @@ export default function ListeningRoomsView({
         }
       } catch (e) {
         setActiveRoom(prev => prev ? { ...prev, isPublic: !nextVal } : prev);
-        if (showToast) showToast('Network error updating privacy', 'error');
+        if (showToast) showToast('Network or CORS error updating privacy. Please check your connection.', 'error');
       } finally {
         setIsUpdatingPrivacy(false);
       }
@@ -1809,9 +1957,13 @@ export default function ListeningRoomsView({
       try {
         const res = await fetch(getApiUrl(`/api/rooms/${encodeURIComponent(rId)}/invite/regenerate`), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: authHeaders,
           body: JSON.stringify({ user })
         });
+        if (res.status === 502) {
+          if (showToast) showToast('Server gateway error (502) regenerating code. Please retry.', 'error');
+          return;
+        }
         const data = await res.json();
         if (res.ok && data.success && data.code) {
           setActiveRoom(prev => prev ? { ...prev, code: data.code } : prev);
@@ -1820,7 +1972,7 @@ export default function ListeningRoomsView({
           if (showToast) showToast(data?.error || 'Failed to generate new code', 'error');
         }
       } catch (e) {
-        if (showToast) showToast('Network error generating new code', 'error');
+        if (showToast) showToast('Network or CORS error generating new code. Please check your connection.', 'error');
       } finally {
         setIsRegeneratingCode(false);
       }
@@ -1874,6 +2026,11 @@ export default function ListeningRoomsView({
         headers: authHeaders,
         body: JSON.stringify({ isArchived: shouldArchive })
       });
+      if (res.status === 502) {
+        if (showToast) showToast('Server gateway error (502) updating room. Please retry.', 'error');
+        refreshRooms();
+        return;
+      }
       const data = await res.json();
       if (res.ok && data.success) {
         if (!socket && showToast) showToast(shouldArchive ? 'Room archived' : 'Room restored to active');
@@ -1885,7 +2042,7 @@ export default function ListeningRoomsView({
         if (showToast) showToast(data?.error || 'Failed to archive/restore room', 'error');
       }
     } catch (e) {
-      if (!socket && showToast) showToast('Network error archiving room', 'error');
+      if (!socket && showToast) showToast('Network or CORS error updating room. Please check your connection.', 'error');
     }
   };
 
@@ -1937,6 +2094,10 @@ export default function ListeningRoomsView({
         method: 'DELETE',
         headers: authHeaders
       });
+      if (res.status === 502) {
+        if (showToast) showToast('Server gateway error (502) deleting room. Please retry.', 'error');
+        return;
+      }
       const data = await res.json();
       if (res.ok && data.success) {
         if (showToast) {
@@ -1957,7 +2118,7 @@ export default function ListeningRoomsView({
         if (showToast) showToast(data?.error || 'Failed to delete room', 'error');
       }
     } catch (e) {
-      if (showToast) showToast('Network error deleting room', 'error');
+      if (showToast) showToast('Network or CORS error deleting room. Please check your connection.', 'error');
     } finally {
       setIsDeletingRoom(false);
       setRoomToDelete(null);
@@ -2235,7 +2396,7 @@ export default function ListeningRoomsView({
       {activeRoom ? (
         <div className="space-y-4 animate-fadeIn w-full">
           {/* Room Hero Banner: Collaborative Listening Room Header */}
-          <div className="p-3.5 sm:p-5 rounded-2xl bg-gradient-to-br from-amber-500/15 via-neutral-900 to-neutral-950 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 relative w-full">
+          <div className="p-3.5 sm:p-5 rounded-2xl bg-gradient-to-br from-amber-500/15 via-neutral-900 to-neutral-950 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 relative w-full overflow-visible">
             <div className="space-y-1.5 min-w-0 flex-1">
               <div className="flex items-center gap-1.5 flex-wrap">
                 <span className="text-[10px] font-mono uppercase text-amber-400 tracking-wider font-bold bg-amber-500/10 px-2 py-0.5 rounded-md border border-amber-500/20">
@@ -2326,7 +2487,7 @@ export default function ListeningRoomsView({
                 </button>
 
                 {isRoomMenuOpen && (
-                  <div className="absolute right-0 top-full mt-1.5 w-52 rounded-2xl bg-neutral-900 border border-neutral-700/90 shadow-2xl py-1.5 z-50 animate-fadeIn backdrop-blur-xl">
+                  <div className="absolute left-0 top-full mt-1.5 w-52 max-w-[calc(100vw-2rem)] origin-top-left rounded-2xl bg-neutral-900 border border-neutral-700/90 shadow-2xl py-1.5 z-50 animate-fadeIn backdrop-blur-xl">
                     <div className="px-3 py-1.5 border-b border-neutral-800 text-[10px] uppercase font-mono tracking-wider text-neutral-400 flex items-center justify-between">
                       <span>Room Settings</span>
                       <span className={`px-1.5 py-0.2 rounded font-bold ${activeRoom.isPublic ? 'text-emerald-400 bg-emerald-500/10' : 'text-purple-400 bg-purple-500/10'}`}>
@@ -3477,9 +3638,11 @@ export default function ListeningRoomsView({
                           )}
 
                           <button
-                            onClick={() => handleKickMember(m.userId)}
-                            className="p-1.5 rounded-lg text-neutral-500 hover:text-rose-400 hover:bg-rose-500/10 transition"
+                            type="button"
+                            onClick={() => handleKickMember(m.userId || m.socketId || m.username, m.displayName || m.username)}
+                            className="p-1.5 rounded-lg text-neutral-500 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
                             title="Remove from room"
+                            aria-label={`Remove ${m.displayName || m.username || 'listener'}`}
                           >
                             <UserMinus className="w-3.5 h-3.5" />
                           </button>
@@ -3824,7 +3987,32 @@ export default function ListeningRoomsView({
                 })}
               </div>
 
-              {archivedRooms.filter(r => {
+              {isLoadingRooms && archivedRooms.filter(r => {
+                const id = r.roomId || r.id;
+                const code = r.code;
+                const currentDeleted = deletedRoomIds || [];
+                return r.status !== 'deleted' && !r.isDeleted && !currentDeleted.includes(id) && (!code || !currentDeleted.includes(code));
+              }).length === 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4 mt-2">
+                  {[1, 2, 3].map((n) => (
+                    <div key={`archived-skel-${n}`} className="p-4 rounded-2xl bg-neutral-900/60 border border-neutral-800/80 animate-pulse h-36 flex flex-col justify-between">
+                      <div className="space-y-2">
+                        <div className="flex justify-between">
+                          <div className="h-4 w-16 bg-neutral-800 rounded" />
+                          <div className="h-4 w-10 bg-neutral-800 rounded" />
+                        </div>
+                        <div className="h-4 w-32 bg-neutral-800 rounded mt-2" />
+                        <div className="h-3 w-20 bg-neutral-800/70 rounded" />
+                      </div>
+                      <div className="pt-3 border-t border-neutral-800 flex justify-between">
+                        <div className="h-6 w-16 bg-neutral-800 rounded-xl" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {!isLoadingRooms && archivedRooms.filter(r => {
                 const id = r.roomId || r.id;
                 const code = r.code;
                 const currentDeleted = deletedRoomIds || [];
@@ -3948,7 +4136,33 @@ export default function ListeningRoomsView({
                 })}
               </div>
 
-              {leftRooms.filter(r => {
+              {isLoadingRooms && leftRooms.filter(r => {
+                const id = r.roomId || r.id;
+                const code = r.code;
+                const currentDeleted = deletedRoomIds || [];
+                return r.status !== 'deleted' && !r.isDeleted && r.status !== 'archived' && !r.isArchived && !currentDeleted.includes(id) && (!code || !currentDeleted.includes(code));
+              }).length === 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 sm:gap-4 mt-2">
+                  {[1, 2, 3].map((n) => (
+                    <div key={`left-skel-${n}`} className="p-4 rounded-2xl bg-neutral-900/60 border border-neutral-800/80 animate-pulse h-36 flex flex-col justify-between">
+                      <div className="space-y-2">
+                        <div className="flex justify-between">
+                          <div className="h-4 w-20 bg-neutral-800 rounded" />
+                          <div className="h-4 w-10 bg-neutral-800 rounded" />
+                        </div>
+                        <div className="h-4 w-32 bg-neutral-800 rounded mt-2" />
+                        <div className="h-3 w-20 bg-neutral-800/70 rounded" />
+                      </div>
+                      <div className="pt-3 border-t border-neutral-800 flex justify-between">
+                        <div className="h-6 w-16 bg-neutral-800 rounded-xl" />
+                        <div className="h-6 w-24 bg-neutral-800 rounded-xl" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {!isLoadingRooms && leftRooms.filter(r => {
                 const id = r.roomId || r.id;
                 const code = r.code;
                 const currentDeleted = deletedRoomIds || [];
@@ -4060,10 +4274,36 @@ export default function ListeningRoomsView({
                   </div>
                 );
               })}
+
+              {/* Skeleton Cards when loading rooms and no rooms displayed yet */}
+              {isLoadingRooms && filteredRooms.length === 0 && (
+                <>
+                  {[1, 2, 3].map((n) => (
+                    <div
+                      key={`room-skel-${n}`}
+                      className="p-3 sm:p-4 rounded-2xl bg-neutral-900/60 border border-neutral-800/80 flex flex-col justify-between aspect-square animate-pulse"
+                    >
+                      <div className="flex items-center justify-between gap-1.5 w-full">
+                        <div className="h-4 w-12 bg-neutral-800 rounded-md" />
+                        <div className="h-4 w-16 bg-neutral-800 rounded-md" />
+                      </div>
+                      <div className="my-auto text-center space-y-2 flex flex-col items-center">
+                        <div className="w-12 h-12 rounded-2xl bg-neutral-800/80" />
+                        <div className="h-3.5 w-24 bg-neutral-800 rounded" />
+                        <div className="h-2.5 w-16 bg-neutral-800/60 rounded" />
+                      </div>
+                      <div className="pt-2 border-t border-neutral-800/60 flex items-center justify-between">
+                        <div className="h-3 w-14 bg-neutral-800 rounded" />
+                        <div className="h-3 w-16 bg-neutral-800/70 rounded" />
+                      </div>
+                    </div>
+                  ))}
+                </>
+              )}
             </div>
           )}
 
-          {filterTab !== 'left' && filterTab !== 'archived' && filteredRooms.length === 0 && (
+          {filterTab !== 'left' && filterTab !== 'archived' && !isLoadingRooms && filteredRooms.length === 0 && (
             <div className="text-center py-12 text-neutral-500 text-xs border border-dashed border-neutral-800 rounded-2xl space-y-3 px-4">
               <Radio className="w-10 h-10 text-neutral-600 mx-auto" />
               <div>
@@ -4527,6 +4767,20 @@ export default function ListeningRoomsView({
                         </div>
                       </div>
                     </div>
+
+                    {/* Host Listener Removal */}
+                    {isHost && !isUser && !isHostRole && (
+                      <button
+                        type="button"
+                        onClick={() => handleKickMember(m.userId || m.socketId || m.username, m.displayName || m.username)}
+                        className="px-2.5 py-1 rounded-lg bg-rose-500/10 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 hover:text-rose-200 text-xs font-semibold transition cursor-pointer flex items-center gap-1 shrink-0 active:scale-95"
+                        title="Remove listener from room"
+                        aria-label={`Remove ${m.displayName || m.username || 'listener'}`}
+                      >
+                        <UserMinus className="w-3.5 h-3.5 text-rose-400" />
+                        <span>Remove</span>
+                      </button>
+                    )}
                   </div>
                 );
               })}

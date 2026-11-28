@@ -813,26 +813,31 @@ class CollaborativeRoomService {
     const requesterId = requesterUser?._id?.toString?.() || requesterUser?.userId;
     const requester = room.members.find(m => m.userId === requesterId || m.username === requesterUser?.username);
     
-    // Host or Co-Host can remove a member
-    const reqRole = requester ? this.normalizeRole(requester.role) : 'listener';
-    if (reqRole !== 'host' && reqRole !== 'co-host') {
+    // Host or Co-Host can remove a member (room creator is always recognized as host)
+    const isCreatorHost = (String(room.createdBy?.userId || '').trim() === String(requesterId || '').trim());
+    const reqRole = requester ? this.normalizeRole(requester.role) : (isCreatorHost ? 'host' : 'listener');
+    if (!isCreatorHost && reqRole !== 'host' && reqRole !== 'co-host') {
       throw new Error('Only Host or Co-Host can kick members');
     }
 
-    const targetMember = room.members.find(m => m.userId === targetUserId || m.username === targetUserId);
+    if (String(targetUserId).trim() === String(requesterId || '').trim()) {
+      throw new Error('Host cannot remove oneself from the room');
+    }
+
+    const targetMember = room.members.find(m => m.userId === targetUserId || m.username === targetUserId || m.socketId === targetUserId);
     if (!targetMember) throw new Error('Member not found');
 
-    if (this.normalizeRole(targetMember.role) === 'host') {
+    if (this.normalizeRole(targetMember.role) === 'host' || String(room.createdBy?.userId || '').trim() === String(targetMember.userId || '').trim()) {
       throw new Error('Cannot kick the room Host');
     }
 
-    room.members = room.members.filter(m => m.userId !== targetUserId && m.username !== targetUserId);
+    room.members = room.members.filter(m => m.userId !== targetUserId && m.username !== targetUserId && m.socketId !== targetUserId);
     
     room.activities.unshift({
       id: `act_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
       type: 'member_left',
-      text: `${targetMember.displayName} was removed from the room`,
-      user: { displayName: requester.displayName || 'Host' },
+      text: `${targetMember.displayName || targetMember.username || 'Listener'} was removed from the room`,
+      user: { displayName: requester?.displayName || requesterUser?.displayName || 'Host' },
       timestamp: new Date()
     });
     if (room.activities.length > 50) room.activities.pop();

@@ -15,6 +15,11 @@ export function formatListeningHours(secondsOrHours, isSeconds = false) {
   return hours.toFixed(2);
 }
 
+let isHeartbeatInFlight = false;
+let lastHeartbeatSentAt = 0;
+let heartbeatCooldownUntil = 0;
+const MIN_HEARTBEAT_INTERVAL_MS = 25000; // minimum 25 seconds between heartbeats to prevent rate-limit flooding
+
 const STORAGE_KEY_GUEST = 'loopra_guest_listening_stats';
 
 function getStorageKeyForUser(userOrId) {
@@ -819,7 +824,7 @@ export const listeningStatsService = {
   },
 
   /**
-   * Sends website activity heartbeat to backend.
+   * Sends website activity heartbeat to backend with in-flight guard, interval throttling, and 429 backoff.
    */
   async sendWebsiteHeartbeat({
     backendUrl = '',
@@ -830,10 +835,26 @@ export const listeningStatsService = {
     deviceType = 'desktop',
     isIdle = false
   }) {
-    if (!token || !backendUrl) return;
+    if (!token || !backendUrl || !sessionId) return;
+
+    const now = Date.now();
+    // 1. Guard against 429 rate-limit cooldown
+    if (now < heartbeatCooldownUntil) {
+      return;
+    }
+    // 2. In-flight guard: prevent concurrent requests
+    if (isHeartbeatInFlight) {
+      return;
+    }
+    // 3. Minimum interval throttle (skip rapid back-to-back triggers unless non-trivial active delta)
+    if (now - lastHeartbeatSentAt < MIN_HEARTBEAT_INTERVAL_MS && activeSecondsDelta <= 1) {
+      return;
+    }
+
+    isHeartbeatInFlight = true;
     try {
       const base = backendUrl.replace(/\/+$/, '');
-      await fetch(`${base}/api/analytics/website-heartbeat`, {
+      const res = await fetch(`${base}/api/analytics/website-heartbeat`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -848,7 +869,21 @@ export const listeningStatsService = {
         }),
         keepalive: true
       });
-    } catch (e) {}
+
+      lastHeartbeatSentAt = Date.now();
+
+      if (res.status === 429) {
+        const retryHeader = res.headers.get('Retry-After');
+        const retrySec = retryHeader ? parseInt(retryHeader, 10) : 60;
+        const cooldownMs = (isNaN(retrySec) || retrySec <= 0 ? 60 : Math.min(retrySec, 300)) * 1000;
+        heartbeatCooldownUntil = Date.now() + cooldownMs;
+        console.warn(`[Website Heartbeat] Rate-limited (429). Pausing heartbeats for ${Math.ceil(cooldownMs / 1000)}s.`);
+      }
+    } catch (e) {
+      // Non-blocking network failure
+    } finally {
+      isHeartbeatInFlight = false;
+    }
   },
 
   /**
