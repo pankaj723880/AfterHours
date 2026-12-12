@@ -1,20 +1,12 @@
 import { BACKEND_URL, getApiUrl } from './apiUrl.js';
 
-const BACKOFF_DELAYS = [2000, 4000, 6000]; // 2s, 4s, 6s backoff delays
+const FAST_BACKOFF_DELAYS = [800, 1500]; // 800ms, 1.5s responsive retries
 const COLD_START_STATUS_CODES = new Set([502, 503, 504]);
 
-/**
- * Internal state tracking
- * Note: Blocking user-facing wake-up badge has been removed per requirement:
- * No user-facing 'Waiting for Loopra Server' or 'Waking Up Loopra Server' blocking overlays.
- */
 let isWakingUp = false;
 let activeRetriesCount = 0;
 let healthCheckPromise = null;
 
-/**
- * Updates the wake-up badge visibility across the application.
- */
 function updateWakeUpState(waking) {
   isWakingUp = Boolean(waking);
   if (typeof window !== 'undefined') {
@@ -26,18 +18,19 @@ function updateWakeUpState(waking) {
   }
 }
 
-/**
- * Ping /api/health to confirm whether the server is awake.
- */
 export async function pingServerHealth() {
   if (healthCheckPromise) return healthCheckPromise;
   
   healthCheckPromise = (async () => {
     try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
       const res = await fetch(getApiUrl('/api/health'), {
         method: 'GET',
-        cache: 'no-store'
+        cache: 'no-store',
+        signal: controller.signal
       });
+      clearTimeout(timer);
       if (res.ok) {
         updateWakeUpState(false);
         return true;
@@ -52,24 +45,34 @@ export async function pingServerHealth() {
 }
 
 /**
- * Executes a fetch request with automatic retries for Render cold-starts
- * (network timeouts / errors, 502 Bad Gateway, 503 Service Unavailable, 504 Gateway Timeout).
- * Retries up to 3 times with 2s, 4s, 6s backoff while dispatching wake-up status.
+ * Executes a fetch request with automatic retries and fast per-attempt timeout.
  *
  * @param {string|Request} input - URL or Request object
  * @param {RequestInit} [init] - Fetch options
- * @param {object} [options] - Retry options
+ * @param {object} [options] - Retry & timeout options
  * @returns {Promise<Response>}
  */
 export async function fetchWithRetry(input, init = {}, options = {}) {
-  const maxRetries = options.maxRetries ?? 3;
-  const delays = options.delays || BACKOFF_DELAYS;
+  const maxRetries = options.maxRetries ?? 2;
+  const delays = options.delays || FAST_BACKOFF_DELAYS;
+  const timeoutMs = options.timeoutMs ?? 8000; // 8 second timeout per attempt
+
   let lastError = null;
   let lastResponse = null;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+    // Merge custom signal if provided
+    const combinedSignal = init.signal ? init.signal : controller.signal;
+
     try {
-      const res = await fetch(input, init);
+      const res = await fetch(input, {
+        ...init,
+        signal: combinedSignal
+      });
+      clearTimeout(timeoutId);
 
       if (COLD_START_STATUS_CODES.has(res.status)) {
         lastResponse = res;
@@ -79,13 +82,11 @@ export async function fetchWithRetry(input, init = {}, options = {}) {
           const delay = delays[attempt] || delays[delays.length - 1];
           await new Promise(resolve => setTimeout(resolve, delay));
           activeRetriesCount = Math.max(0, activeRetriesCount - 1);
-          // Check if health endpoint is now awake
           pingServerHealth();
           continue;
         }
       }
 
-      // If response is successful or non-cold-start error, server is awake
       if (res.ok || (res.status !== 0 && !COLD_START_STATUS_CODES.has(res.status))) {
         if (activeRetriesCount === 0) {
           updateWakeUpState(false);
@@ -94,9 +95,10 @@ export async function fetchWithRetry(input, init = {}, options = {}) {
 
       return res;
     } catch (err) {
+      clearTimeout(timeoutId);
       lastError = err;
-      // Network failure, aborted, or connection refused (server still waking up)
-      if (attempt < maxRetries && err?.name !== 'AbortError') {
+
+      if (attempt < maxRetries && init.signal?.aborted !== true) {
         activeRetriesCount++;
         updateWakeUpState(true);
         const delay = delays[attempt] || delays[delays.length - 1];
@@ -116,19 +118,15 @@ export async function fetchWithRetry(input, init = {}, options = {}) {
   if (lastResponse) {
     return lastResponse;
   }
-  throw lastError || new Error('Request failed after cold-start retries');
+  throw lastError || new Error('Request timed out or failed after cold-start retries');
 }
 
-/**
- * Hook or subscriber for the server waking-up state.
- */
 export function subscribeToWakeStatus(callback) {
   if (typeof window === 'undefined') return () => {};
   const handler = (e) => {
     callback(Boolean(e.detail?.isWakingUp));
   };
   window.addEventListener('loopra:server-wake-status', handler);
-  // Send current state immediately
   callback(isWakingUp);
   return () => window.removeEventListener('loopra:server-wake-status', handler);
 }

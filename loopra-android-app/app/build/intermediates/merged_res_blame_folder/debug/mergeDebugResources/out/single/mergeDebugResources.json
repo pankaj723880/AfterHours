@@ -1,0 +1,66 @@
+[
+    {
+        "merged": "com.loopra.music.app-debug-40:/mipmap-xhdpi_ic_launcher.png.flat",
+        "source": "com.loopra.music.app-main-42:/mipmap-xhdpi/ic_launcher.png"
+    },
+    {
+        "merged": "com.loopra.music.app-debug-40:/layout_activity_main.xml.flat",
+        "source": "com.loopra.music.app-main-42:/layout/activity_main.xml"
+    },
+    {
+        "merged": "com.loopra.music.app-debug-40:/mipmap-xxhdpi_ic_launcher_round.png.flat",
+        "source": "com.loopra.music.app-main-42:/mipmap-xxhdpi/ic_launcher_round.png"
+    },
+    {
+        "merged": "com.loopra.music.app-debug-40:/mipmap-xxxhdpi_ic_launcher_round.png.flat",
+        "source": "com.loopra.music.app-main-42:/mipmap-xxxhdpi/ic_launcher_round.png"
+    },
+    {
+        "merged": "com.loopra.music.app-debug-40:/drawable_ic_play.xml.flat",
+        "source": "com.loopra.music.app-main-42:/drawable/ic_play.xml"
+    },
+    {
+        "merged": "com.loopra.music.app-debug-40:/mipmap-hdpi_ic_launcher.png.flat",
+        "source": "com.loopra.music.app-main-42:/mipmap-hdpi/ic_launcher.png"
+    },
+    {
+        "merged": "com.loopra.music.app-debug-40:/drawable_ic_skip_previous.xml.flat",
+        "source": "com.loopra.music.app-main-42:/drawable/ic_skip_previous.xml"
+    },
+    {
+        "merged": "com.loopra.music.app-debug-40:/drawable_ic_notification_logo.xml.flat",
+        "source": "com.loopra.music.app-main-42:/drawable/ic_notification_logo.xml"
+    },
+    {
+        "merged": "com.loopra.music.app-debug-40:/drawable_ic_skip_next.xml.flat",
+        "source": "com.loopra.music.app-main-42:/drawable/ic_skip_next.xml"
+    },
+    {
+        "merged": "com.loopra.music.app-debug-40:/drawable_ic_pause.xml.flat",
+        "source": "com.loopra.music.app-main-42:/drawable/ic_pause.xml"
+    },
+    {
+        "merged": "com.loopra.music.app-debug-40:/mipmap-xxhdpi_ic_launcher.png.flat",
+        "source": "com.loopra.music.app-main-42:/mipmap-xxhdpi/ic_launcher.png"
+    },
+    {
+        "merged": "com.loopra.music.app-debug-40:/mipmap-hdpi_ic_launcher_round.png.flat",
+        "source": "com.loopra.music.app-main-42:/mipmap-hdpi/ic_launcher_round.png"
+    },
+    {
+        "merged": "com.loopra.music.app-debug-40:/xml_network_security_config.xml.flat",
+        "source": "com.loopra.music.app-main-42:/xml/network_security_config.xml"
+    },
+    {
+        "merged": "com.loopra.music.app-debug-40:/xml_file_paths.xml.flat",
+        "source": "com.loopra.music.app-main-42:/xml/file_paths.xml"
+    },
+    {
+        "merged": "com.loopra.music.app-debug-40:/mipmap-xhdpi_ic_launcher_round.png.flat",
+        "source": "com.loopra.music.app-main-42:/mipmap-xhdpi/ic_launcher_round.png"
+    },
+    {
+        "merged": "com.loopra.music.app-debug-40:/mipmap-xxxhdpi_ic_launcher.png.flat",
+        "source": "com.loopra.music.app-main-42:/mipmap-xxxhdpi/ic_launcher.png"
+    }
+]

@@ -1,0 +1,30 @@
+R_DEF: Internal format may change without notice
+local
+color background_dark
+color black
+color primary_indigo
+color primary_pink
+color surface_dark
+color text_muted
+color white
+drawable ic_notification_logo
+drawable ic_pause
+drawable ic_play
+drawable ic_skip_next
+drawable ic_skip_previous
+id mainContainer
+id webView
+layout activity_main
+mipmap ic_launcher
+mipmap ic_launcher_round
+string app_name
+string exit_toast
+string next
+string notification_channel_media
+string notification_channel_media_desc
+string pause
+string play
+string previous
+style Theme.Loopra
+xml file_paths
+xml network_security_config

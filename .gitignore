@@ -23,6 +23,7 @@ frontend/dist-ssr/
 .env
 .env.*
 *.env
+afterhours.env
 frontend/.env
 frontend/.env.*
 backend/.env
@@ -70,3 +71,6 @@ loopra-apk/
 
 backend/.storage/
 .storage/
+
+loopra-android-app/.gradle/
+

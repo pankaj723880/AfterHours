@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Loopra</string>
+    <string name="notification_channel_media">Loopra Music Playback</string>
+    <string name="notification_channel_media_desc">Displays active playback controls and track details for Loopra background audio.</string>
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="next">Next</string>
+    <string name="previous">Previous</string>
+    <string name="exit_toast">Press back again to exit Loopra</string>
+</resources>

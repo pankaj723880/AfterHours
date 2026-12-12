@@ -6,6 +6,8 @@
     "dev:frontend": "npm --prefix frontend run dev",
     "dev:backend": "npm --prefix backend start",
     "build:frontend": "npm --prefix frontend run build",
+    "android:sync": "node scripts/sync-android-app.mjs",
+    "android:build": "node scripts/sync-android-app.mjs && cd loopra-android-app && .\\gradlew.bat assembleDebug",
     "twa:init": "npm --prefix frontend run twa:init",
     "twa:build": "npm --prefix frontend run twa:build"
   }

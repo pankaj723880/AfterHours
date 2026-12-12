@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    
+    <!-- Title & App Identity -->
+    <title>Loopra — Immersive Music Streaming, 3D Audio & AI Radio</title>
+    <meta name="description" content="Stream music with immersive 3D visuals, live Indian radio, curated Hindi hits, and AI-powered music exploration on Loopra." />
+    
+    <!-- Canonical URL (Always references primary domain) -->
+    <link rel="canonical" href="https://loopra1.vercel.app/" id="canonical-url" />
+    
+    <!-- App & Mobile Meta -->
+    <meta name="application-name" content="Loopra" />
+    <meta name="apple-mobile-web-app-title" content="Loopra" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="theme-color" content="#09090b" />
+
+    <!-- Open Graph Metadata -->
+    <meta property="og:site_name" content="Loopra" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Loopra — Immersive Music Streaming, 3D Audio & AI Radio" />
+    <meta property="og:description" content="Stream music with immersive 3D visuals, live Indian radio, curated Hindi hits, and AI-powered music exploration on Loopra." />
+    <meta property="og:url" content="https://loopra1.vercel.app/" />
+    <meta property="og:image" content="https://loopra1.vercel.app/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Loopra Music Streaming & 3D Audio Visualizer" />
+
+    <!-- Twitter / X Card Metadata -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content="@loopra" />
+    <meta name="twitter:title" content="Loopra — Immersive Music Streaming, 3D Audio & AI Radio" />
+    <meta name="twitter:description" content="Stream music with immersive 3D visuals, live Indian radio, curated Hindi hits, and AI-powered music exploration on Loopra." />
+    <meta name="twitter:image" content="https://loopra1.vercel.app/og-image.png" />
+
+    <!-- Standard Favicon & Touch Icons (Approved Loopra Branding) -->
+    <link rel="icon" type="image/png" href="/loopra-logo.png?v=3" />
+    <link rel="icon" type="image/x-icon" href="/favicon.ico?v=3" />
+    <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png?v=3" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png?v=3" />
+    <link rel="icon" type="image/png" sizes="512x512" href="/icon-512.png?v=3" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=3" />
+
+    <!-- Web App Manifest for PWA Support -->
+    <link rel="manifest" href="/manifest.json" />
+
+    <!-- Google Fonts with Preconnect -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+
+    <!-- Base JSON-LD Structured Data: WebSite & Organization -->
+    <script type="application/ld+json" id="schema-base">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "WebSite",
+          "@id": "https://loopra1.vercel.app/#website",
+          "url": "https://loopra1.vercel.app/",
+          "name": "Loopra",
+          "alternateName": ["Loopra Music", "Loopra Audio Sanctuary"],
+          "description": "Stream music with immersive 3D visuals, live Indian radio, and AI exploration.",
+          "potentialAction": {
+            "@type": "SearchAction",
+            "target": {
+              "@type": "EntryPoint",
+              "urlTemplate": "https://loopra1.vercel.app/discover?q={search_term_string}"
+            },
+            "query-input": "required name=search_term_string"
+          }
+        },
+        {
+          "@type": "Organization",
+          "@id": "https://loopra1.vercel.app/#organization",
+          "name": "Loopra",
+          "url": "https://loopra1.vercel.app/",
+          "logo": {
+            "@type": "ImageObject",
+            "url": "https://loopra1.vercel.app/loopra-logo.png",
+            "width": 512,
+            "height": 512
+          },
+          "description": "Next-generation music streaming sanctuary with immersive 3D audio visualizers, live Indian radio, and AI-powered music exploration."
+        }
+      ]
+    }
+    </script>
+
+    <!-- Immediate Theme Application to prevent layout/color flash on load -->
+    <script>
+      (function() {
+        try {
+          var raw = localStorage.getItem('afterhours_applied_theme') || localStorage.getItem('afterhours_cms_public_config');
+          var appMode = localStorage.getItem('loopra_appearance_mode') || 'dark';
+          var resolvedMode = appMode === 'system' 
+            ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+            : appMode;
+
+          if (raw) {
+            var data = JSON.parse(raw);
+            var theme = data.theme || data;
+            if (theme && theme.accentColor) {
+              var hex = theme.accentColor.replace('#', '').trim();
+              if (hex.length === 3) hex = hex.split('').map(function(c) { return c + c; }).join('');
+              var num = parseInt(hex, 16);
+              if (!isNaN(num)) {
+                var r = (num >> 16) & 255;
+                var g = (num >> 8) & 255;
+                var b = num & 255;
+                document.documentElement.style.setProperty('--accent-color', theme.accentColor);
+                document.documentElement.style.setProperty('--accent-rgb', r + ', ' + g + ', ' + b);
+              }
+            }
+            if (theme && theme.colors) {
+              var cols = theme.colors;
+              var root = document.documentElement;
+              if (cols.bgPrimary) root.style.setProperty('--bg-primary', cols.bgPrimary);
+              if (cols.bgSecondary) root.style.setProperty('--bg-secondary', cols.bgSecondary);
+              if (cols.bgSurface) root.style.setProperty('--bg-surface', cols.bgSurface);
+              if (cols.bgCard) root.style.setProperty('--bg-card', cols.bgCard);
+              if (cols.primaryText) root.style.setProperty('--text-primary', cols.primaryText);
+              if (cols.secondaryText) root.style.setProperty('--text-secondary', cols.secondaryText);
+              if (cols.buttonBg) root.style.setProperty('--btn-bg', cols.buttonBg);
+              if (cols.borderColor) root.style.setProperty('--border-color', cols.borderColor);
+            }
+            document.documentElement.setAttribute('data-theme', resolvedMode);
+            document.documentElement.setAttribute('data-appearance-mode', appMode);
+            if (theme && theme.glassmorphism === false) {
+              document.documentElement.classList.add('no-glass');
+              document.documentElement.style.setProperty('--glass-blur', '0px');
+            }
+          } else {
+            document.documentElement.setAttribute('data-theme', resolvedMode);
+            document.documentElement.setAttribute('data-appearance-mode', appMode);
+          }
+        } catch (e) {}
+      })();
+    </script>
+
+    <!-- Background Audio Resilience: Prevent embedded player visibility auto-pause on Android Chrome / TWA -->
+    <script>
+      (function() {
+        try {
+          // Override document.hidden and document.visibilityState before any player iframe or script loads
+          Object.defineProperty(document, 'hidden', {
+            get: function() { return false; },
+            configurable: true
+          });
+          Object.defineProperty(document, 'visibilityState', {
+            get: function() { return 'visible'; },
+            configurable: true
+          });
+          if ('webkitHidden' in document) {
+            Object.defineProperty(document, 'webkitHidden', {
+              get: function() { return false; },
+              configurable: true
+            });
+          }
+          if ('webkitVisibilityState' in document) {
+            Object.defineProperty(document, 'webkitVisibilityState', {
+              get: function() { return 'visible'; },
+              configurable: true
+            });
+          }
+
+          // Intercept visibilitychange, webkitvisibilitychange, and pagehide listeners from suspending iframe playback
+          var originalAddEventListener = EventTarget.prototype.addEventListener;
+          var blockedEvents = ['visibilitychange', 'webkitvisibilitychange', 'pagehide'];
+          EventTarget.prototype.addEventListener = function(type, listener, options) {
+            if (blockedEvents.indexOf(type) !== -1) {
+              // Wrap listener to ensure events reporting 'hidden' or 'pagehide' do not propagate to pause YouTube player
+              var wrapped = function(event) {
+                if (window.__loopra_allow_visibility_event) {
+                  return typeof listener === 'function' ? listener.call(this, event) : listener.handleEvent(event);
+                }
+                // Suppress event if media is playing or app is active in background
+                if (window.__loopra_is_playing) {
+                  return;
+                }
+                return typeof listener === 'function' ? listener.call(this, event) : listener.handleEvent(event);
+              };
+              return originalAddEventListener.call(this, type, wrapped, options);
+            }
+            return originalAddEventListener.call(this, type, listener, options);
+          };
+        } catch (err) {
+          console.warn('[Loopra Audio Guard] Error initializing visibility override:', err);
+        }
+      })();
+    </script>
+    <script type="module" crossorigin src="/assets/index-C66O-6dT.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/rolldown-runtime-hePW80VL.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-icons-Bxai9dtG.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-react-BjabJtx_.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-oauth-wjOv59Mw.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-motion-DB3qoIFX.js">
+    <link rel="modulepreload" crossorigin href="/assets/apiUrl-Cf4zz6PE.js">
+    <link rel="modulepreload" crossorigin href="/assets/thumbnailValidator-D_bPhhZs.js">
+    <link rel="modulepreload" crossorigin href="/assets/storage-B_qtyj_X.js">
+    <link rel="modulepreload" crossorigin href="/assets/voiceControlService-DL7kDkQm.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-three-D27H8qtb.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-socket-Dak_Z6gF.js">
+    <link rel="stylesheet" crossorigin href="/assets/index-DsqW-U3E.css">
+  </head>
+  <body style="background-color: #09090b; margin: 0; padding: 0; overflow-x: hidden;">
+    <noscript>
+      <!-- Semantic crawlable fallback for pre-hydration search bots -->
+      <div style="max-width: 900px; margin: 0 auto; padding: 2rem 1rem; color: #e4e4e7; font-family: sans-serif;">
+        <header style="text-align: center; margin-bottom: 2rem;">
+          <h1>Loopra — Immersive Music Streaming Sanctuary</h1>
+          <p style="font-size: 1rem; color: #a1a1aa; max-width: 650px; margin: 0 auto;">
+            Stream music with real-time 3D audio visualizers, live Indian radio stations, AI music intelligence, and offline music downloads.
+          </p>
+          <nav aria-label="Main Navigation" style="margin-top: 1.5rem;">
+            <ul style="list-style: none; display: flex; flex-wrap: wrap; justify-content: center; gap: 1rem; padding: 0; margin: 0;">
+              <li><a href="/" style="color: #f59e0b; text-decoration: none; font-weight: 600;">Home</a></li>
+              <li><a href="/discover" style="color: #f59e0b; text-decoration: none; font-weight: 600;">Discover Music</a></li>
+              <li><a href="/radio" style="color: #f59e0b; text-decoration: none; font-weight: 600;">Live Indian Radio</a></li>
+              <li><a href="/for-you" style="color: #f59e0b; text-decoration: none; font-weight: 600;">For You</a></li>
+              <li><a href="/downloads" style="color: #f59e0b; text-decoration: none; font-weight: 600;">Offline Downloads</a></li>
+              <li><a href="/mood" style="color: #f59e0b; text-decoration: none; font-weight: 600;">Mood Soundscapes</a></li>
+              <li><a href="/timemachine" style="color: #f59e0b; text-decoration: none; font-weight: 600;">Time Machine</a></li>
+              <li><a href="/barber" style="color: #f59e0b; text-decoration: none; font-weight: 600;">Saloon Nostalgia</a></li>
+              <li><a href="/truck" style="color: #f59e0b; text-decoration: none; font-weight: 600;">Highway Dhaba</a></li>
+              <li><a href="/pauwa" style="color: #f59e0b; text-decoration: none; font-weight: 600;">Desi Theka</a></li>
+            </ul>
+          </nav>
+        </header>
+
+        <main style="display: grid; gap: 1.5rem; line-height: 1.6;">
+          <section style="background: rgba(24, 24, 27, 0.6); padding: 1.25rem; border-radius: 1rem; border: 1px solid rgba(255, 255, 255, 0.1);">
+            <h2 style="font-size: 1.25rem; color: #ffffff; margin-top: 0;">Endless Music with 3D Spatial Audio Visuals</h2>
+            <p style="color: #a1a1aa; margin-bottom: 0;">
+              Experience music like never before with solitary 3D vinyl visualizers, real-time waveform dynamics, studio audio equalizer, and seamless playback.
+            </p>
+          </section>
+
+          <section style="background: rgba(24, 24, 27, 0.6); padding: 1.25rem; border-radius: 1rem; border: 1px solid rgba(255, 255, 255, 0.1);">
+            <h2 style="font-size: 1.25rem; color: #ffffff; margin-top: 0;">Live Indian Radio & Regional FM Stations</h2>
+            <p style="color: #a1a1aa; margin-bottom: 0;">
+              Tune in to live Indian radio streams covering Bollywood retro, Punjabi beats, Ghazals, Sufi, Devotional, and regional FM channels around the clock.
+            </p>
+          </section>
+
+          <section style="background: rgba(24, 24, 27, 0.6); padding: 1.25rem; border-radius: 1rem; border: 1px solid rgba(255, 255, 255, 0.1);">
+            <h2 style="font-size: 1.25rem; color: #ffffff; margin-top: 0;">AI Music Companion & Smart Recommendations</h2>
+            <p style="color: #a1a1aa; margin-bottom: 0;">
+              Explore personalized recommendations tailored to your taste, discover new artists, and travel through musical eras with our Music Time Machine.
+            </p>
+          </section>
+        </main>
+      </div>
+    </noscript>
+
+    <div id="root"></div>
+
+  </body>
+</html>

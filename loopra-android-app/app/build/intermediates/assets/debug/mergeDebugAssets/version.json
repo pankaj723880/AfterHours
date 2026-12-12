@@ -1,0 +1,14 @@
+{
+  "version": "2.4",
+  "versionName": "2.4",
+  "versionCode": 24,
+  "buildId": "build_20261212063058_pz3qr5",
+  "buildTimestamp": 1797057058143,
+  "buildDate": "2026-12-12T06:30:58.143Z",
+  "releaseNotes": "Official Loopra Android Release v2.4 with automatic update detection and seamless installer.",
+  "whatsNew": "Official Loopra Android Release v2.4 with automatic update detection and seamless installer.",
+  "downloadUrl": "https://loopra1.vercel.app/Loopra.apk?v=24&sha=df6d3a4e",
+  "directApkUrl": "https://loopra1.vercel.app/Loopra.apk?v=24&sha=df6d3a4e",
+  "sha256": "df6d3a4eed4df02e7ed9013199068e1e32bbd9492685dc5c78a1b8ebaac009c7",
+  "fileSize": 5744624
+}

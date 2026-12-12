@@ -4120,25 +4120,14 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
     }
   });
 
-  // Automatically detect standalone/TWA/mobile environments:
-  // In TWA / Standalone / WebView mode, popup OAuth freezes on a white screen.
-  // Instead, route through system redirect flow via backend /api/auth/google?platform=android
+  // In TWA / Standalone / WebView mode or web browsers, trigger client-side Google OAuth directly
   const triggerGoogleLogin = useCallback(() => {
-    const isStandaloneEnv = typeof window !== 'undefined' && (
-      Boolean(window.LoopraAndroid) ||
-      Boolean(window.navigator?.standalone) ||
-      Boolean(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
-      /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator?.userAgent || '')
-    );
-
-    if (isStandaloneEnv) {
-      const backendUrl = BACKEND_URL || 'https://afterhours-zvic.onrender.com';
-      const redirectEndpoint = `${backendUrl}/api/auth/google?platform=android`;
-      window.location.href = redirectEndpoint;
-      return;
+    try {
+      triggerGoogleOAuth();
+    } catch (err) {
+      console.warn('Google OAuth trigger error:', err);
+      setAuthError('Unable to open Google Sign-In. Please try username/password login.');
     }
-
-    triggerGoogleOAuth();
   }, [triggerGoogleOAuth]);
 
   const handlePlayTrending = async (queryOrTitle, itemObj, contextList = []) => {
