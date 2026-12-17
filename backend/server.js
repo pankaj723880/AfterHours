@@ -4,6 +4,8 @@ import cors from 'cors';
 import compression from 'compression';
 import dotenv from 'dotenv';
 import http from 'http';
+import crypto from 'crypto';
+import bcrypt from 'bcryptjs';
 import { Server } from 'socket.io';
 import mongoose from 'mongoose';
 import axios from 'axios';
@@ -15,6 +17,7 @@ import ApiKey from './models/ApiKeyConfig.js';
 import { getEligibleKeys, recordKeySuccess, recordKeyFailure, getYoutubeKeyStatusSummary } from './services/keyResolverService.js';
 import { recordQuotaUsage, recordQuotaError } from './services/youtubeQuotaTracker.js';
 import { generateToken, verifyToken, authenticateToken, requireAdmin, optionalAuth } from './middleware/auth.js';
+import { sendSafeError } from './utils/errorResponder.js';
 import { metricsService } from './services/metrics.js';
 import adminRoutes from './routes/admin.js';
 import cmsRoutes from './routes/cms.js';
@@ -124,16 +127,15 @@ const isOriginAllowed = (origin) => {
   const normalizedOrigin = origin.trim().replace(/\/+$/, '');
   if (allowedOrigins.includes(normalizedOrigin)) return true;
   if (/^https:\/\/(after-hours|loopra1?)[a-z0-9-]*\.vercel\.app$/.test(normalizedOrigin)) return true;
-  if (/^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(normalizedOrigin)) return true;
   if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(normalizedOrigin)) return true;
   return false;
 };
 
-// Universal CORS & Preflight Guard: Guarantees permissive CORS headers on EVERY response (including 429 and errors)
+// Universal CORS & Preflight Guard: Guarantees strict CORS headers on EVERY response (including 429 and errors)
 app.use((req, res, next) => {
   const origin = req.headers.origin;
-  if (isOriginAllowed(origin)) {
-    res.setHeader('Access-Control-Allow-Origin', origin || '*');
+  if (origin && isOriginAllowed(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
     res.setHeader(
@@ -144,12 +146,21 @@ app.use((req, res, next) => {
       'Access-Control-Expose-Headers',
       'Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset'
     );
+  } else if (origin) {
+    const safeOrigin = String(origin).replace(/[\r\n]/g, '').slice(0, 120);
+    console.warn(`[CORS] Blocked disallowed origin: ${safeOrigin}`);
+    if (req.method === 'OPTIONS') {
+      return res.status(403).json({ error: 'Origin not allowed by CORS policy' });
+    }
   }
   if (req.method === 'OPTIONS') {
     return res.sendStatus(204);
   }
   next();
 });
+
+// Trust first proxy (Render / Vercel) for accurate req.ip in rate limiting
+app.set('trust proxy', 1);
 
 // Express CORS Configuration
 // HTTP Compression for fast responses and low bandwidth on Render
@@ -365,7 +376,7 @@ app.route(['/api/admin/live-users-config', '/api/live-users-config'])
       const config = liveUsersService.getAdminConfig();
       return res.json(config);
     } catch (err) {
-      return res.status(500).json({ error: 'Failed to retrieve live users config: ' + err.message });
+      return sendSafeError(res, 500, 'Failed to retrieve live users configuration', err, 'LiveUsersConfig');
     }
   })
   .post(authenticateToken, requireAdmin, async (req, res) => {
@@ -578,7 +589,7 @@ io.on('connection', (socket) => {
   });
 
   // --- Listening Rooms Handlers ---
-  socket.on('join_listening_room', async ({ roomId, user }, callback) => {
+  socket.on('join_listening_room', async ({ roomId }, callback) => {
     try {
       if (!roomId) {
         if (typeof callback === 'function') callback({ success: false, error: 'Room ID required' });
@@ -586,7 +597,8 @@ io.on('connection', (socket) => {
         return;
       }
 
-      const uid = user?._id?.toString?.() || user?.userId;
+      const verifiedUser = socket.user;
+      const uid = verifiedUser?._id?.toString?.();
       if (!uid) {
         if (typeof callback === 'function') callback({ success: false, error: 'Login required: You must be signed in to join a room' });
         socket.emit('listening_room_error', { roomId, error: 'Login required: Please sign in' });
@@ -596,7 +608,7 @@ io.on('connection', (socket) => {
       // Check persistent collaborative room in DB first (strictly deny non-existent/inactive rooms)
       let persistentRoom = null;
       try {
-        persistentRoom = await collaborativeRoomService.joinRoom(roomId, user);
+        persistentRoom = await collaborativeRoomService.joinRoom(roomId, verifiedUser);
       } catch (err) {
         console.warn('[join_listening_room collaborativeRoomService error]:', err.message);
       }
@@ -615,8 +627,8 @@ io.on('connection', (socket) => {
       if (!room) {
         room = {
           id: activeRoomId,
-          name: persistentRoom?.name || `${user?.displayName || user?.username || 'Host'}'s Session`,
-          hostUsername: persistentRoom?.createdBy?.username || user?.username || 'Host',
+          name: persistentRoom?.name || `${verifiedUser?.displayName || verifiedUser?.username || 'Host'}'s Session`,
+          hostUsername: persistentRoom?.createdBy?.username || verifiedUser?.username || 'Host',
           currentSong: persistentRoom?.currentSong || null,
           isPlaying: persistentRoom?.isPlaying || false,
           seekTime: persistentRoom?.seekTime || 0,
@@ -636,9 +648,9 @@ io.on('connection', (socket) => {
       room.participants.set(socket.id, {
         socketId: socket.id,
         userId: uid,
-        username: user?.username || 'Listener',
-        displayName: user?.displayName || user?.username || 'Listener',
-        avatar: user?.avatarUrl || ''
+        username: verifiedUser?.username || 'Listener',
+        displayName: verifiedUser?.displayName || verifiedUser?.username || 'Listener',
+        avatar: verifiedUser?.avatarUrl || ''
       });
 
       const statePayload = {
@@ -667,20 +679,20 @@ io.on('connection', (socket) => {
   });
 
   // Explicit collaborative room socket join/leave
-  socket.on('room:join', async ({ roomId, user }, callback) => {
+  socket.on('room:join', async ({ roomId }, callback) => {
     try {
       if (!roomId) {
         if (typeof callback === 'function') callback({ success: false, error: 'Room ID required' });
         socket.emit('room:error', { error: 'Room ID required' });
         return;
       }
-      const uid = user?._id?.toString?.() || user?.userId;
+      const uid = socket.user?._id?.toString?.();
       if (!uid) {
         if (typeof callback === 'function') callback({ success: false, error: 'Login required: You must be signed in to join a room' });
         socket.emit('room:error', { roomId, error: 'Login required: Please sign in' });
         return;
       }
-      const persistentRoom = await collaborativeRoomService.joinRoom(roomId, user);
+      const persistentRoom = await collaborativeRoomService.joinRoom(roomId, socket.user);
       if (!persistentRoom) {
         if (typeof callback === 'function') callback({ success: false, error: 'Room not found' });
         socket.emit('room:error', { roomId, error: 'Room not found or invalid room code' });
@@ -1635,21 +1647,22 @@ let hasSeededAdmin = false;
 const seedDefaultAdmin = async () => {
   if (hasSeededAdmin || mongoose.connection.readyState !== 1) return;
   try {
+    const adminPassword = (process.env.DEFAULT_ADMIN_PASSWORD || '').trim();
     const existing = await User.findOne({ username: 'admin@afterhours.com' }).maxTimeMS(4000);
-    if (!existing) {
+    if (!existing && adminPassword) {
+      const hashedPassword = await bcrypt.hash(adminPassword, 10);
       await User.create({
         username: 'admin@afterhours.com',
-        password: 'admin123',
+        password: hashedPassword,
         role: 'admin',
         status: 'active'
       });
       console.log('[Admin Seed] Successfully initialized default admin@afterhours.com account');
-    } else if (existing.role !== 'admin' || existing.password !== 'admin123') {
+    } else if (existing && existing.role !== 'admin') {
       existing.role = 'admin';
-      existing.password = 'admin123';
       existing.status = 'active';
       await existing.save();
-      console.log('[Admin Seed] Updated admin@afterhours.com credentials to active admin');
+      console.log('[Admin Seed] Ensured admin@afterhours.com retains admin role');
     }
 
     // Ensure authorized admin emails have admin role
@@ -1691,18 +1704,23 @@ app.post(['/api/auth/register', '/auth/register'], authLimiter, async (req, res)
     });
   }
   try {
-    const { username, password } = req.body;
-    if (!username || !password) {
+    const { username, password } = req.body || {};
+    if (typeof username !== 'string' || typeof password !== 'string' || !username.trim() || !password) {
       return res.status(400).json({ error: 'Username and password are required' });
     }
+    if (password.length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters' });
+    }
     const cleanUsername = username.trim().toLowerCase();
-    const existing = await User.findOne({ username: cleanUsername }).maxTimeMS(4000);
+    const existing = await User.findOne({ username: cleanUsername }).select('_id').lean().maxTimeMS(4000);
     if (existing) return res.status(400).json({ error: 'Username exists' });
+
+    const hashedPassword = await bcrypt.hash(password, 10);
 
     // Enforce least privilege: role is strictly 'user'
     const user = new User({
       username: cleanUsername,
-      password,
+      password: hashedPassword,
       role: 'user',
       status: 'active',
       likedSongs: [],
@@ -1734,8 +1752,7 @@ app.post(['/api/auth/register', '/auth/register'], authLimiter, async (req, res)
       }
     });
   } catch (err) {
-    console.error('[Register Error]:', err.message);
-    res.status(500).json({ error: err.message });
+    return sendSafeError(res, 500, 'Registration failed. Please try again.', err, 'Register');
   }
 });
 
@@ -1745,21 +1762,27 @@ app.post(['/api/auth/login', '/auth/login'], authLimiter, async (req, res) => {
   }
   const clientIp = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').toString().split(',')[0].trim();
   try {
-    const { username, password } = req.body;
-    if (!username || !password) {
+    const { username, password } = req.body || {};
+    if (typeof username !== 'string' || typeof password !== 'string' || !username.trim() || !password) {
       return res.status(400).json({ error: 'Username and password are required' });
     }
     const cleanUsername = username.trim().toLowerCase();
-    const cleanPassword = typeof password === 'string' ? password.trim() : password;
-    console.log(`[Auth Login Attempt]: username="${cleanUsername}", password length=${cleanPassword ? cleanPassword.length : 0}`);
-    const user = await User.findOne({ 
-      username: cleanUsername,
-      $or: [
-        { password: cleanPassword },
-        { password: password }
-      ]
-    }).maxTimeMS(4000);
-    if (!user) {
+    const cleanPassword = password.trim();
+    console.log(`[Auth Login Attempt]: username="${cleanUsername}", password length=${cleanPassword.length}`);
+    const user = await User.findOne({ username: cleanUsername }).maxTimeMS(4000);
+    let passwordMatched = false;
+    if (user && typeof user.password === 'string' && user.password !== 'google_oauth_user') {
+      if (user.password.startsWith('$2')) {
+        passwordMatched = await bcrypt.compare(password, user.password) || await bcrypt.compare(cleanPassword, user.password);
+      } else {
+        passwordMatched = user.password === password || user.password === cleanPassword;
+        if (passwordMatched) {
+          // Transparently upgrade legacy plaintext password to bcrypt hash
+          user.password = await bcrypt.hash(password, 10);
+        }
+      }
+    }
+    if (!user || !passwordMatched) {
       console.warn(`[Auth Login Failed]: username="${cleanUsername}" - user not found or password mismatch`);
       metricsService.recordFailedLogin({
         ip: clientIp,
@@ -1823,8 +1846,7 @@ app.post(['/api/auth/login', '/auth/login'], authLimiter, async (req, res) => {
       }
     });
   } catch (err) {
-    console.error('[Login Error]:', err.message);
-    res.status(500).json({ error: err.message });
+    return sendSafeError(res, 500, 'Login failed. Please try again.', err, 'Login');
   }
 });
 
@@ -1849,7 +1871,7 @@ app.get(['/api/user/me', '/user/me', '/api/auth/me', '/auth/me'], authenticateTo
       }
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    return sendSafeError(res, 500, 'Failed to retrieve user profile', err, 'AuthMe');
   }
 });
 
@@ -1875,11 +1897,12 @@ app.get(['/api/auth/google', '/auth/google'], async (req, res) => {
         const cleanEmail = email.trim().toLowerCase();
         let user = await User.findOne({ username: cleanEmail });
         if (!user) {
+          const randomSecretHash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
           user = new User({
             username: cleanEmail,
             displayName: payload?.name || cleanEmail.split('@')[0],
             avatarUrl: payload?.picture || '',
-            password: 'google_oauth_user',
+            password: randomSecretHash,
             role: 'user',
             status: 'active'
           });
@@ -1984,11 +2007,12 @@ app.post(['/api/auth/google', '/auth/google'], async (req, res) => {
       const existingAdminsCount = await User.countDocuments({ role: 'admin' });
       const makeAdmin = shouldBeAdmin || (existingAdminsCount === 0 && process.env.BOOTSTRAP_FIRST_USER_AS_ADMIN === 'true');
 
+      const randomSecretHash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
       user = new User({
         username: cleanEmail,
         displayName: googleName || cleanEmail.split('@')[0],
         avatarUrl: googlePicture || '',
-        password: 'google_oauth_user',
+        password: randomSecretHash,
         role: makeAdmin ? 'admin' : 'user',
         status: 'active',
         lastLogin: new Date(),
@@ -2056,42 +2080,64 @@ app.post(['/api/auth/google', '/auth/google'], async (req, res) => {
       role: user.role
     });
   } catch (err) {
-    console.warn('[Google Auth Error]:', err.message);
-    res.status(401).json({ error: 'Google Auth failed: ' + err.message });
+    return sendSafeError(res, 401, 'Google authentication failed', err, 'GoogleAuth');
   }
 });
 
-// User Data Sync
-app.get(['/api/user/:id', '/user/:id'], async (req, res) => {
+// User Data Sync (Protected: self or admin only)
+app.get(['/api/user/:id', '/user/:id'], authenticateToken, async (req, res) => {
   if (!isDatabaseReady()) {
     return res.status(503).json({ error: 'Database service is temporarily unavailable. Please retry shortly.', retryable: true });
   }
   if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
     return res.status(400).json({ error: 'Invalid user ID format' });
+  }
+  const isOwner = req.user?._id?.toString() === req.params.id;
+  const isAdmin = ['admin', 'superadmin'].includes((req.user?.role || '').toLowerCase());
+  if (!isOwner && !isAdmin) {
+    return res.status(403).json({ error: 'Forbidden: You may only access your own user data' });
   }
   try {
-    const user = await User.findById(req.params.id).maxTimeMS(4000);
+    const user = await User.findById(req.params.id)
+      .select('likedSongs history searchHistory playlists queue followedArtists')
+      .lean()
+      .maxTimeMS(4000);
     if (!user) return res.status(404).json({ error: 'User not found' });
+
+    // Optional pagination (?limit=&offset=) to bound heavy embedded array payloads without breaking default clients
+    const rawLimit = req.query.limit !== undefined ? parseInt(req.query.limit, 10) : null;
+    const rawOffset = req.query.offset !== undefined ? parseInt(req.query.offset, 10) : 0;
+    const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 500) : null;
+    const sliceArray = (arr) => {
+      const safe = Array.isArray(arr) ? arr : [];
+      return limit !== null ? safe.slice(offset, offset + limit) : safe;
+    };
+
     res.json({
-      likedSongs: Array.isArray(user.likedSongs) ? user.likedSongs : [],
-      history: Array.isArray(user.history) ? user.history : [],
-      searchHistory: Array.isArray(user.searchHistory) ? user.searchHistory : [],
-      playlists: Array.isArray(user.playlists) ? user.playlists : [],
-      queue: Array.isArray(user.queue) ? user.queue : [],
-      followedArtists: Array.isArray(user.followedArtists) ? user.followedArtists : []
+      likedSongs: sliceArray(user.likedSongs),
+      history: sliceArray(user.history),
+      searchHistory: sliceArray(user.searchHistory),
+      playlists: sliceArray(user.playlists),
+      queue: sliceArray(user.queue),
+      followedArtists: sliceArray(user.followedArtists)
     });
   } catch (err) {
-    console.error('[User GET Error]:', err.message);
-    res.status(500).json({ error: 'Failed to retrieve user data: ' + err.message });
+    return sendSafeError(res, 500, 'Failed to retrieve user data', err, 'UserGET');
   }
 });
 
-app.post(['/api/user/:id/sync', '/user/:id/sync'], async (req, res) => {
+app.post(['/api/user/:id/sync', '/user/:id/sync'], authenticateToken, async (req, res) => {
   if (!isDatabaseReady()) {
     return res.status(503).json({ error: 'Database service is temporarily unavailable. Please retry shortly.', retryable: true });
   }
   if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
     return res.status(400).json({ error: 'Invalid user ID format' });
+  }
+  const isOwner = req.user?._id?.toString() === req.params.id;
+  const isAdmin = ['admin', 'superadmin'].includes((req.user?.role || '').toLowerCase());
+  if (!isOwner && !isAdmin) {
+    return res.status(403).json({ error: 'Forbidden: You may only sync your own user data' });
   }
   try {
     const { likedSongs, history, searchHistory, playlists, queue, followedArtists } = req.body || {};
@@ -2135,8 +2181,7 @@ app.post(['/api/user/:id/sync', '/user/:id/sync'], async (req, res) => {
 
     res.json({ message: 'Synced', timestamp: Date.now() });
   } catch (err) {
-    console.error('[User Sync Error]:', err.message);
-    res.status(500).json({ error: 'Failed to sync user data: ' + err.message });
+    return sendSafeError(res, 500, 'Failed to sync user data', err, 'UserSync');
   }
 });
 
@@ -2184,7 +2229,7 @@ app.get(['/api/app-version', '/api/version'], (req, res) => {
       sha256: 'dfce0692abb49a0db10422978214e6893c564dc69ead1d839e7cc8e8d6aa4b59'
     });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to read app version: ' + err.message });
+    return sendSafeError(res, 500, 'Failed to read app version', err, 'AppVersion');
   }
 });
 
@@ -2222,8 +2267,7 @@ app.get('/api/listening-stats', authenticateToken, async (req, res) => {
     const result = await analyticsService.getUnifiedOverview(userId, { timezone, forceRefresh });
     res.json(result);
   } catch (err) {
-    console.error('[Listening Stats Route Error]:', err.message);
-    res.status(500).json({ error: 'Failed to retrieve listening statistics: ' + err.message });
+    return sendSafeError(res, 500, 'Failed to retrieve listening statistics', err, 'ListeningStats');
   }
 });
 
@@ -3246,7 +3290,8 @@ app.get(['/api/stream/:videoId', '/stream/:videoId'], (req, res) => {
   });
 });
 
-// Dedicated Subtitle/Caption tracks endpoint with caching
+// Dedicated Subtitle/Caption tracks endpoint with in-memory TTL caching.
+// Note: Resets on Render process restart and warms lazily on subsequent requests.
 const captionsCache = new Map();
 const CAPTIONS_CACHE_TTL = 60 * 60 * 1000; // 1 hour
 
@@ -3357,7 +3402,8 @@ app.get(['/api/youtube/captions/:videoId', '/api/captions/:videoId'], async (req
     captionsCache.set(cacheKey, { data: payload, timestamp: Date.now() });
     return res.json(payload);
   } catch (err) {
-    return res.json({ success: true, tracks: [], lines: [], notice: err.message });
+    console.warn('[Captions Notice]:', err.message);
+    return res.json({ success: true, tracks: [], lines: [] });
   }
 });
 
@@ -3445,7 +3491,7 @@ app.use((err, req, res, next) => {
   });
 
   const origin = req.headers.origin;
-  if (isOriginAllowed(origin)) {
+  if (origin && isOriginAllowed(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
@@ -3455,7 +3501,9 @@ app.use((err, req, res, next) => {
   if (err.type === 'entity.too.large') {
     return res.status(413).json({ error: 'Payload too large to sync' });
   }
-  res.status(err.status || 500).json({ error: err.message || 'Internal server error' });
+  const status = err.status || 500;
+  const safeMessage = status < 500 && err.message ? err.message : 'Internal server error';
+  return res.status(status).json({ error: safeMessage });
 });
 
 const PORT = process.env.PORT || 5000;

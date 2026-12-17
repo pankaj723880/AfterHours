@@ -154,11 +154,9 @@ const appJsx = fs.readFileSync(path.join(rootDir, 'frontend', 'src', 'App.jsx'),
 assert.ok(!appJsx.includes('<h1 className="text-lg font-display font-extrabold tracking-tight tracking-wider text-white whitespace-nowrap">{cmsConfig.branding.siteName}</h1>'), 'Sidebar logo must be semantic span, not h1');
 assert.ok(!appJsx.includes('<h1 className="text-sm sm:text-base font-display font-extrabold tracking-tight text-white">{cmsConfig.branding.siteName}</h1>'), 'Navbar logo must be semantic span, not h1');
 
-// Ensure Discover view has dedicated h1
-assert.ok(appJsx.includes('<h1 className="text-2xl font-display font-extrabold tracking-tight text-white">Discover & Search Tracks</h1>'), 'Discover view must have clear h1');
-
-// Ensure Home Turntable lounge has dedicated h1
+// Ensure Home Turntable lounge and Liked Songs views have dedicated h1s
 assert.ok(appJsx.includes('<h1 className="text-base sm:text-2xl md:text-3xl font-display font-extrabold text-white tracking-tight line-clamp-2 leading-snug">'), 'Home turntable lounge must have clear h1');
+assert.ok(appJsx.includes('<h1 className="text-2xl sm:text-4xl font-display font-black text-white tracking-tight mt-1">'), 'Liked Songs view must have clear h1');
 
 console.log('✓ TEST 7 PASSED: Semantic heading hierarchy enforced with one primary H1 per view.');
 

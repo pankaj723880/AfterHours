@@ -1,6 +1,7 @@
 import express from 'express';
 import { collaborativeRoomService } from '../services/collaborativeRoomService.js';
 import { authenticateToken, optionalAuth } from '../middleware/auth.js';
+import { sendSafeError } from '../utils/errorResponder.js';
 
 const router = express.Router();
 
@@ -40,7 +41,7 @@ router.get('/', authenticateToken, async (req, res) => {
     }
     res.json({ success: true, rooms });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to list rooms: ' + err.message });
+    sendSafeError(res, 500, 'Failed to list rooms', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -51,7 +52,7 @@ router.get('/my', authenticateToken, async (req, res) => {
     const rooms = await collaborativeRoomService.listUserRooms(userId, 50);
     res.json({ success: true, rooms });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to list user rooms: ' + err.message });
+    sendSafeError(res, 500, 'Failed to list user rooms', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -62,7 +63,7 @@ router.get('/left', authenticateToken, async (req, res) => {
     const rooms = await collaborativeRoomService.listLeftRooms(userId, 50);
     res.json({ success: true, rooms });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to list left rooms: ' + err.message });
+    sendSafeError(res, 500, 'Failed to list left rooms', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -73,7 +74,7 @@ router.get('/archived', authenticateToken, async (req, res) => {
     const rooms = await collaborativeRoomService.listArchivedRooms(userId, 50);
     res.json({ success: true, rooms });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to list archived rooms: ' + err.message });
+    sendSafeError(res, 500, 'Failed to list archived rooms', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -119,7 +120,7 @@ router.get('/lookup/:code', authenticateToken, async (req, res) => {
       }
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to lookup room: ' + err.message });
+    sendSafeError(res, 500, 'Failed to lookup room', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -135,7 +136,7 @@ router.post('/', authenticateToken, async (req, res) => {
     });
     res.status(201).json({ success: true, room });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to create room: ' + err.message });
+    sendSafeError(res, 500, 'Failed to create room', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -153,7 +154,7 @@ router.post('/join', authenticateToken, async (req, res) => {
     }
     res.json({ ok: true, success: true, room });
   } catch (err) {
-    res.status(500).json({ ok: false, success: false, error: 'Failed to join room: ' + err.message });
+    sendSafeError(res, 500, 'Failed to join room', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -166,7 +167,7 @@ router.get('/:roomId', optionalAuth, async (req, res) => {
     }
     res.json({ success: true, room });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to retrieve room: ' + err.message });
+    sendSafeError(res, 500, 'Failed to retrieve room', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -207,7 +208,7 @@ router.post('/:roomId/leave', optionalAuth, async (req, res) => {
 
     res.json({ success: true, ...result });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to leave room: ' + err.message });
+    sendSafeError(res, 500, 'Failed to leave room', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -220,7 +221,7 @@ router.post('/:roomId/join', optionalAuth, async (req, res) => {
     }
     res.json({ success: true, room });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to join room: ' + err.message });
+    sendSafeError(res, 500, 'Failed to join room', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -247,7 +248,7 @@ router.post('/:roomId/playlists', optionalAuth, async (req, res) => {
 
     res.json({ success: true, playlist, playlists: room.playlists });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to create playlist in room: ' + err.message });
+    sendSafeError(res, 500, 'Failed to create playlist in room', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -361,7 +362,7 @@ router.post('/:roomId/songs', optionalAuth, async (req, res) => {
       queue: queueResult?.queue || result.room.queue
     });
   } catch (err) {
-    return res.status(500).json({ success: false, error: 'Failed to add song to room: ' + err.message });
+    return sendSafeError(res, 500, 'Failed to add song to room', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -432,7 +433,7 @@ router.post('/:roomId/playlists/:playlistId/songs', optionalAuth, async (req, re
       playlists: result.room.playlists
     });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to add song to room playlist: ' + err.message });
+    sendSafeError(res, 500, 'Failed to add song to room playlist', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -461,7 +462,7 @@ router.delete("/:roomId/playlists/:playlistId", optionalAuth, async (req, res) =
 
     res.json({ success: true, playlistId: req.params.playlistId, playlists: result.playlists });
   } catch (err) {
-    res.status(500).json({ success: false, error: "Failed to delete room playlist: " + err.message });
+    sendSafeError(res, 500, "Failed to delete room playlist", err, "RoomsRoute", { success: false });
   }
 });
 
@@ -487,7 +488,7 @@ router.delete('/:roomId/playlists/:playlistId/songs/:songId', optionalAuth, asyn
 
     res.json({ success: true, playlist, playlists: room.playlists });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to remove song: ' + err.message });
+    sendSafeError(res, 500, 'Failed to remove song', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -513,7 +514,7 @@ router.put('/:roomId/playlists/:playlistId/reorder', optionalAuth, async (req, r
 
     res.json({ success: true, playlist, playlists: room.playlists });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to reorder playlist: ' + err.message });
+    sendSafeError(res, 500, 'Failed to reorder playlist', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -542,7 +543,7 @@ router.post('/:roomId/playlists/:playlistId/songs/:songId/vote', optionalAuth, a
 
     res.json({ success: true, ...result });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to vote: ' + err.message });
+    sendSafeError(res, 500, 'Failed to vote', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -563,7 +564,7 @@ router.post('/:roomId/chat', optionalAuth, async (req, res) => {
 
     res.json({ success: true, ...result });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to send chat: ' + err.message });
+    sendSafeError(res, 500, 'Failed to send chat', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -584,7 +585,7 @@ router.put('/:roomId/members/:targetUserId/role', optionalAuth, async (req, res)
 
     res.json({ success: true, ...result });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to update member role: ' + err.message });
+    sendSafeError(res, 500, 'Failed to update member role', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -707,7 +708,7 @@ router.put('/:roomId/privacy', optionalAuth, async (req, res) => {
 
     res.json({ success: true, ...result });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to update privacy: ' + err.message });
+    sendSafeError(res, 500, 'Failed to update privacy', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -735,7 +736,7 @@ router.post('/:roomId/invite/regenerate', optionalAuth, async (req, res) => {
 
     res.json({ success: true, ...result });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to regenerate code: ' + err.message });
+    sendSafeError(res, 500, 'Failed to regenerate code', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -768,7 +769,7 @@ router.patch('/:roomId/archive', authenticateToken, async (req, res) => {
 
     res.json({ success: true, ...result });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to archive/restore room: ' + err.message });
+    sendSafeError(res, 500, 'Failed to archive/restore room', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -791,7 +792,7 @@ router.delete('/:roomId', authenticateToken, async (req, res) => {
 
     res.json({ success: true, ...result });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to delete room: ' + err.message });
+    sendSafeError(res, 500, 'Failed to delete room', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -821,7 +822,7 @@ router.delete('/:roomId/left', authenticateToken, async (req, res) => {
 
     res.json({ success: true, ...result });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to delete left room: ' + err.message });
+    sendSafeError(res, 500, 'Failed to delete left room', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -842,7 +843,7 @@ router.post('/purge', authenticateToken, async (req, res) => {
     }
     res.json({ success: true, ...result });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to purge rooms: ' + err.message });
+    sendSafeError(res, 500, 'Failed to purge rooms', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -878,7 +879,7 @@ router.post('/:roomId/archive', authenticateToken, async (req, res) => {
 
     res.json({ success: true, ...result });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to archive room: ' + err.message });
+    sendSafeError(res, 500, 'Failed to archive room', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -909,7 +910,7 @@ router.post('/:roomId/join-request', authenticateToken, async (req, res) => {
 
     res.json({ success: true, ...result });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to submit join request: ' + err.message });
+    sendSafeError(res, 500, 'Failed to submit join request', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -950,7 +951,7 @@ router.post('/:roomId/join-requests/approve', authenticateToken, async (req, res
 
     res.json({ success: true, ...result });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to approve join request: ' + err.message });
+    sendSafeError(res, 500, 'Failed to approve join request', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -979,7 +980,7 @@ router.post('/:roomId/join-requests/reject', authenticateToken, async (req, res)
 
     res.json({ success: true, ...result });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to reject join request: ' + err.message });
+    sendSafeError(res, 500, 'Failed to reject join request', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -992,7 +993,7 @@ router.get('/:roomId/playback-state', optionalAuth, async (req, res) => {
     }
     res.json({ success: true, playbackState: state });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to get playback state: ' + err.message });
+    sendSafeError(res, 500, 'Failed to get playback state', err, "RoomsRoute", { success: false });
   }
 });
 
@@ -1005,7 +1006,7 @@ router.get('/:roomId/playback-state', optionalAuth, async (req, res) => {
     }
     res.json({ success: true, playbackState: state });
   } catch (err) {
-    res.status(500).json({ success: false, error: 'Failed to get playback state: ' + err.message });
+    sendSafeError(res, 500, 'Failed to get playback state', err, "RoomsRoute", { success: false });
   }
 });
 

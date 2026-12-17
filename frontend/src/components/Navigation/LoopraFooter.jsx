@@ -30,6 +30,15 @@ export default function LoopraFooter({
   const [legalModalTab, setLegalModalTab] = useState(null);
 
   useEffect(() => {
+    const handleOpenLegalModal = (e) => {
+      const tab = e?.detail?.tab;
+      if (tab) setLegalModalTab(tab);
+    };
+    window.addEventListener('loopra:open-legal-modal', handleOpenLegalModal);
+    return () => window.removeEventListener('loopra:open-legal-modal', handleOpenLegalModal);
+  }, []);
+
+  useEffect(() => {
     if (!legalModalTab) return;
 
     const handleKeyDown = (e) => {

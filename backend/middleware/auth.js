@@ -1,7 +1,18 @@
 import jwt from 'jsonwebtoken';
+import crypto from 'crypto';
 import User from '../models/User.js';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'afterhours_production_jwt_secret_2026_secured';
+const resolveJwtSecret = () => {
+  const configured = (process.env.JWT_SECRET || '').trim();
+  if (configured) return configured;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('FATAL: JWT_SECRET environment variable must be set in production.');
+  }
+  console.warn('[Auth Security] JWT_SECRET not set; using ephemeral per-process secret for local/test mode.');
+  return crypto.randomBytes(32).toString('hex');
+};
+
+const JWT_SECRET = resolveJwtSecret();
 
 export const generateToken = (user) => {
   return jwt.sign(
@@ -55,7 +66,8 @@ export const authenticateToken = async (req, res, next) => {
     req.user = user;
     next();
   } catch (err) {
-    return res.status(500).json({ error: 'Internal authentication error: ' + err.message });
+    console.error('[Auth Middleware Error]:', err.message);
+    return res.status(500).json({ error: 'Internal authentication error' });
   }
 };
 

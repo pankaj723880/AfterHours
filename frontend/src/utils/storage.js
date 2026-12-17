@@ -76,9 +76,8 @@ export const clearTemporaryCaches = () => {
  */
 export const safeSet = (key, value, options = {}) => {
   if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+  let payload = value;
   try {
-    let payload = value;
-
     // Enforce sliding window capacity on history
     if (key === STORAGE_KEYS.HISTORY && Array.isArray(value)) {
       payload = value.slice(-MAX_HISTORY_ITEMS);

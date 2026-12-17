@@ -22,10 +22,9 @@ export function createRateLimiter({
   message = 'Too many requests. Please slow down and try again shortly.'
 } = {}) {
   return (req, res, next) => {
-    // Determine client IP
-    const ip = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown')
+    // Determine client IP (uses Express trust proxy when configured; never blindly trust raw X-Forwarded-For)
+    const ip = (req.ip || req.socket?.remoteAddress || 'unknown')
       .toString()
-      .split(',')[0]
       .trim();
 
     const now = Date.now();

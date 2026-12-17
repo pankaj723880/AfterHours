@@ -432,7 +432,7 @@ export const adjustBrightness = (hex, percent) => {
   return `#${((1 << 24) + (nr << 16) + (ng << 8) + nb).toString(16).slice(1)}`;
 };
 
-import { NAMED_THEMES, DEFAULT_THEME_ID, DEFAULT_APPEARANCE_MODE } from '../constants/themePresets';
+import { NAMED_THEMES, DEFAULT_THEME_ID, DEFAULT_APPEARANCE_MODE } from '../constants/themePresets.js';
 
 // Resolve whether device is in dark mode when 'system' is chosen
 export const getSystemPreference = () => {

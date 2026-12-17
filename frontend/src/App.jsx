@@ -129,6 +129,7 @@ const loadHls = async () => {
 const ActivityFeed = lazyWithRetry(() => import('./components/Activity/ActivityFeed'), 'retry_activity');
 import MobileBottomNav from './components/Navigation/MobileBottomNav';
 import LoopraFooter from './components/Navigation/LoopraFooter';
+import CookieConsentBanner from './components/Navigation/CookieConsentBanner';
 const AndroidApkDownloadSection = lazyWithRetry(() => import('./components/Common/AndroidApkDownloadSection'), 'retry_apk_dl');
 const ArtistProfileView = lazyWithRetry(() => import('./components/Artist/ArtistProfileView'), 'retry_artist');
 import { voiceControlService } from './services/voiceControlService';
@@ -136,6 +137,12 @@ import { useVoiceRollout } from './hooks/useVoiceRollout';
 import { useUiConfig } from './context/UiConfigContext';
 import { useServerKeepAlive } from './hooks/useServerKeepAlive';
 import shuffleService from './services/shuffleService';
+import {
+  createShuffledIndices,
+  enqueuePlayNext,
+  enqueueAddToQueue,
+  resolveNextTrack,
+} from './utils/playbackQueueEngine';
 import { filterSingleSongs, isSingleSong, isCleanMusicTrack, isValidMusicTrack, sanitizeTrack, parseDurationToSeconds } from './services/songFilter';
 import { curateSwipeDeck, filterStrictSoloTracks } from './services/swipeCurationService';
 const RatingPopupModal = lazyWithRetry(() => import('./components/Rating/RatingPopupModal'), 'retry_rating');
@@ -2819,12 +2826,89 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
   });
   const queueRef = useRef(queue);
 
+  // Separate manual priority queue (userQueue) from playlist/search contextQueue
+  const [userQueue, setUserQueue] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('afterhours_user_queue')) || [];
+    } catch (e) {
+      return [];
+    }
+  });
+  const userQueueRef = useRef(userQueue);
+
+  const [contextQueue, setContextQueue] = useState([]);
+  const contextQueueRef = useRef(contextQueue);
+
+  const prefetchedTrackIdRef = useRef(null);
+
   useEffect(() => {
     queueRef.current = queue;
     try {
       localStorage.setItem('afterhours_queue', JSON.stringify(queue));
     } catch (e) {}
   }, [queue]);
+
+  useEffect(() => {
+    userQueueRef.current = userQueue;
+    try {
+      localStorage.setItem('afterhours_user_queue', JSON.stringify(userQueue));
+    } catch (e) {}
+  }, [userQueue]);
+
+  useEffect(() => {
+    contextQueueRef.current = contextQueue;
+  }, [contextQueue]);
+
+  // Replaces contextQueue when switching playlists/albums while preserving manual userQueue
+  const replaceContextQueue = useCallback((tracks = []) => {
+    const cleanContext = Array.isArray(tracks) ? tracks : [];
+    setContextQueue(cleanContext);
+    contextQueueRef.current = cleanContext;
+
+    const activeUserQ = userQueueRef.current || [];
+    const userIds = new Set(activeUserQ.map(t => t?.id || t?.videoId).filter(Boolean));
+    const dedupedContext = cleanContext.filter(t => {
+      const tid = t?.id || t?.videoId;
+      return !tid || !userIds.has(tid);
+    });
+    const merged = [...activeUserQ, ...dedupedContext];
+    setQueue(merged);
+    queueRef.current = merged;
+  }, []);
+
+  // Gapless pre-loading: at >= 85% track progress, resolve & warm next track once per track ID
+  useEffect(() => {
+    const activeTrack = currentSong;
+    const currentId = activeTrack?.id || activeTrack?.videoId;
+    if (!currentId || !duration || duration <= 0) return;
+    const progress = currentTime / duration;
+    if (progress < 0.85) return;
+    if (prefetchedTrackIdRef.current === currentId) return;
+    prefetchedTrackIdRef.current = currentId;
+
+    const activeContext = contextQueueRef.current.length > 0 ? contextQueueRef.current : queueRef.current;
+    const curContextIdx = activeContext.findIndex(t => (t?.id || t?.videoId) === currentId);
+    const nextRes = resolveNextTrack({
+      currentTrack: activeTrack,
+      userQueue: userQueueRef.current || [],
+      contextQueue: activeContext || [],
+      contextIndex: curContextIdx >= 0 ? curContextIdx : 0,
+      shuffle: Boolean(isShuffle),
+      repeatMode: isRepeat || 'off',
+      autoplay: Boolean(isContinuousListeningRef.current),
+    });
+
+    const nextTrack = nextRes?.track;
+    const nextId = nextTrack?.id || nextTrack?.videoId;
+    if (!nextId || nextId === currentId) return;
+
+    // Warm thumbnail & backend captions cache without blocking playback
+    if (nextTrack.thumbnail && typeof Image !== 'undefined') {
+      const img = new Image();
+      img.src = nextTrack.thumbnail;
+    }
+    fetch(getApiUrl(`/api/youtube/captions/${encodeURIComponent(nextId)}`)).catch(() => {});
+  }, [currentTime, duration, currentSong, isShuffle, isRepeat]);
 
   const lastEndedTrackIdRef = useRef(null);
   const lastEndedTimestampRef = useRef(0);
@@ -5364,8 +5448,10 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
       }
       const pool = (queueRef.current && queueRef.current.length > 0) ? queueRef.current : (smartQueueRef.current && smartQueueRef.current.length > 0 ? smartQueueRef.current : (trendingSongs || []));
       if (pool.length > 0) {
-        const randomIndex = Math.floor(Math.random() * pool.length);
-        playSong(pool[randomIndex]);
+        const curPoolIdx = pool.findIndex(s => (s.id || s.videoId) === (currentSong?.id || currentSong?.videoId));
+        const shuffledOrder = createShuffledIndices(pool.length, curPoolIdx);
+        const nextIdx = shuffledOrder.length > 1 && curPoolIdx >= 0 ? shuffledOrder[1] : shuffledOrder[0];
+        playSong(pool[nextIdx]);
         return;
       }
     }
@@ -5374,7 +5460,26 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
     const currentQ = queueRef.current || [];
     const isAutoplay = isContinuousListeningRef.current;
 
-    // 1. Remove played track from queue automatically on track advance / completion
+    // 1. Priority User Queue (FIFO): always play manually queued / Play Next tracks first
+    const currentUserQ = userQueueRef.current || [];
+    if (currentUserQ.length > 0) {
+      const [nextUserTrack, ...restUserQ] = currentUserQ;
+      const nextUserId = nextUserTrack?.id || nextUserTrack?.videoId;
+      setUserQueue(restUserQ);
+      userQueueRef.current = restUserQ;
+
+      const updatedQueue = currentQ.filter(s => (s.id || s.videoId) !== nextUserId && (s.id || s.videoId) !== currentId);
+      setQueue(updatedQueue);
+      queueRef.current = updatedQueue;
+
+      playSong(nextUserTrack);
+      if (updatedQueue.length <= 2) {
+        prefetchSmartQueue(nextUserTrack).catch(() => {});
+      }
+      return;
+    }
+
+    // 2. Remove played track from queue automatically on track advance / completion
     let remainingQueue = [...currentQ];
     if (currentId) {
       const finishedIndex = remainingQueue.findIndex(s => (s.id || s.videoId) === currentId);
@@ -7504,8 +7609,9 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
   const addToQueue = (song, e) => {
     if (e) e.stopPropagation();
     if (!song) return;
+    const songId = song.id || song.videoId;
+    setUserQueue(prev => enqueueAddToQueue(prev, song));
     setQueue(prev => {
-      const songId = song.id || song.videoId;
       if (songId && prev.some(s => (s.id || s.videoId) === songId)) {
         showToast('Track already in queue');
         return prev;
@@ -7516,6 +7622,8 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
   };
 
   const removeFromQueue = (trackId) => {
+    setUserQueue(prev => prev.filter(s => (s.id || s.videoId) !== trackId));
+    setContextQueue(prev => prev.filter(s => (s.id || s.videoId) !== trackId));
     setQueue(prev => prev.filter(s => s.id !== trackId));
     showToast('Removed from queue');
   };
@@ -7523,12 +7631,14 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
   const playNext = useCallback((song, e) => {
     if (e) e.stopPropagation();
     if (!song) return;
+    const songId = song.id || song.videoId;
+    if (currentSong && ((currentSong.id || currentSong.videoId) === songId)) {
+      showToast('Track is already playing');
+      return;
+    }
+    setUserQueue(prev => enqueuePlayNext(prev, song));
     setQueue(prev => {
-      if (currentSong && ((currentSong.id || currentSong.videoId) === (song.id || song.videoId))) {
-        showToast('Track is already playing');
-        return prev;
-      }
-      const filtered = prev.filter(s => (s.id || s.videoId) !== (song.id || song.videoId));
+      const filtered = prev.filter(s => (s.id || s.videoId) !== songId);
       const curIdx = currentSong ? filtered.findIndex(s => (s.id || s.videoId) === (currentSong.id || currentSong.videoId)) : -1;
       const insertIdx = curIdx >= 0 ? curIdx + 1 : 0;
       const nextQ = [...filtered];
@@ -10370,7 +10480,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
               isPlaying={isPlaying}
               onPlaySong={(track, trackQueue) => {
                 if (trackQueue && trackQueue.length > 0) {
-                  setQueue(trackQueue);
+                  replaceContextQueue(trackQueue);
                 }
                 playSong(track);
               }}
@@ -11648,7 +11758,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                             const [first, ...rest] = selectedPlaylistForView.songs;
                             playSong(first);
                             if (rest.length > 0) {
-                              setQueue(rest);
+                              replaceContextQueue(rest);
                             }
                             showToast(`Playing "${selectedPlaylistForView.name}"`);
                           }
@@ -13714,7 +13824,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
         onPlayPlaylist={(name) => {
           const pl = playlists.find(p => p.name?.toLowerCase().includes(name.toLowerCase()));
           if (pl && pl.songs?.length > 0) {
-            setQueue(pl.songs);
+            replaceContextQueue(pl.songs);
             playSong(pl.songs[0]);
             showToast?.(`Playing playlist "${pl.name}"`);
           } else {
@@ -13992,6 +14102,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
         />
       )}
       </Suspense>
+      <CookieConsentBanner />
     </div>
   );
 }

@@ -6,14 +6,23 @@ const isLocalhost = typeof window !== 'undefined' && Boolean(
   window.location.hostname.endsWith('.local')
 );
 
-const env = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : (typeof process !== 'undefined' && process.env ? process.env : {});
+// Access only explicit safe public keys (never reference `import.meta.env` as a whole object,
+// which causes Vite to inline every VITE_* variable into the client bundle).
+const localBackendOverride =
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_LOCAL_BACKEND_URL) ||
+  (typeof process !== 'undefined' && process.env?.VITE_LOCAL_BACKEND_URL) ||
+  '';
+
+const prodBackendOverride =
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_BACKEND_URL) ||
+  (typeof process !== 'undefined' && process.env?.VITE_BACKEND_URL) ||
+  '';
 
 let candidateBackend = '';
 if (isLocalhost) {
-  candidateBackend = env.VITE_LOCAL_BACKEND_URL || 'http://localhost:5000';
+  candidateBackend = localBackendOverride || 'http://localhost:5000';
 } else {
-  // If running in browser and VITE_BACKEND_URL is explicitly set to an active backend URL, respect it
-  const envVal = (env.VITE_BACKEND_URL || '').trim();
+  const envVal = String(prodBackendOverride || '').trim();
   if (envVal && envVal.startsWith('http')) {
     candidateBackend = envVal;
   } else if (typeof window !== 'undefined' && window.location.origin && !window.location.origin.includes('localhost')) {

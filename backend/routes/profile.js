@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import User from '../models/User.js';
 import SharedPlaylist from '../models/SharedPlaylist.js';
 import { authenticateToken, verifyToken } from '../middleware/auth.js';
+import { sendSafeError } from '../utils/errorResponder.js';
 import { listeningEventService } from '../services/listeningEventService.js';
 import { analyticsService } from '../services/analyticsService.js';
 
@@ -89,7 +90,7 @@ router.get('/profile/:username', async (req, res) => {
       createdAt: user.createdAt
     });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to retrieve profile: ' + err.message });
+    sendSafeError(res, 500, 'Failed to retrieve profile', err, "ProfileRoute");
   }
 });
 
@@ -145,7 +146,7 @@ router.put('/profile', authenticateToken, async (req, res) => {
       }
     });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to update profile: ' + err.message });
+    sendSafeError(res, 500, 'Failed to update profile', err, "ProfileRoute");
   }
 });
 
@@ -275,7 +276,7 @@ router.post('/profile/avatar', authenticateToken, async (req, res) => {
     });
   } catch (err) {
     console.error('[Profile Avatar Upload Error]:', err.message);
-    res.status(500).json({ error: 'Failed to upload profile photo: ' + err.message });
+    sendSafeError(res, 500, 'Failed to upload profile photo', err, "ProfileRoute");
   }
 });
 
@@ -331,7 +332,7 @@ router.delete('/profile/avatar', authenticateToken, async (req, res) => {
       }
     });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to remove avatar: ' + err.message });
+    sendSafeError(res, 500, 'Failed to remove avatar', err, "ProfileRoute");
   }
 });
 
@@ -360,7 +361,7 @@ router.post('/:id/follow', authenticateToken, async (req, res) => {
 
     res.json({ message: 'Followed successfully', targetId });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to follow user: ' + err.message });
+    sendSafeError(res, 500, 'Failed to follow user', err, "ProfileRoute");
   }
 });
 
@@ -379,7 +380,7 @@ router.post('/:id/unfollow', authenticateToken, async (req, res) => {
 
     res.json({ message: 'Unfollowed successfully', targetId });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to unfollow user: ' + err.message });
+    sendSafeError(res, 500, 'Failed to unfollow user', err, "ProfileRoute");
   }
 });
 
@@ -407,7 +408,7 @@ router.get('/:id/followers', async (req, res) => {
       }))
     });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to fetch followers: ' + err.message });
+    sendSafeError(res, 500, 'Failed to fetch followers', err, "ProfileRoute");
   }
 });
 
@@ -435,7 +436,7 @@ router.get('/:id/following', async (req, res) => {
       }))
     });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to fetch following: ' + err.message });
+    sendSafeError(res, 500, 'Failed to fetch following', err, "ProfileRoute");
   }
 });
 
@@ -464,7 +465,7 @@ router.post('/playlist/:playlistId/invite', authenticateToken, async (req, res) 
       inviteUrl: `${req.headers.origin || ''}/playlist/${playlistId}?invite=${inviteToken}`
     });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to generate invite: ' + err.message });
+    sendSafeError(res, 500, 'Failed to generate invite', err, "ProfileRoute");
   }
 });
 
@@ -548,7 +549,7 @@ router.post('/playlist/collaborate/join', authenticateToken, async (req, res) =>
       role: existingCollab?.role || 'editor'
     });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to join playlist: ' + err.message });
+    sendSafeError(res, 500, 'Failed to join playlist', err, "ProfileRoute");
   }
 });
 
@@ -598,7 +599,7 @@ router.post('/playlist/:playlistId/tracks', authenticateToken, async (req, res) 
       track: playlist.songs[playlist.songs.length - 1]
     });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to add track: ' + err.message });
+    sendSafeError(res, 500, 'Failed to add track', err, "ProfileRoute");
   }
 });
 
@@ -626,7 +627,7 @@ router.delete('/playlist/:playlistId/tracks/:trackId', authenticateToken, async 
       songsCount: (playlist.songs || []).length
     });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to remove track: ' + err.message });
+    sendSafeError(res, 500, 'Failed to remove track', err, "ProfileRoute");
   }
 });
 
@@ -652,7 +653,7 @@ router.delete('/playlist/:playlistId/collaborator/:targetUserId', authenticateTo
       collaboratorsCount: (playlist.collaborators || []).length
     });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to remove collaborator: ' + err.message });
+    sendSafeError(res, 500, 'Failed to remove collaborator', err, "ProfileRoute");
   }
 });
 
@@ -715,7 +716,7 @@ router.post('/playlist/share', async (req, res) => {
     });
   } catch (err) {
     console.error('[Share Playlist Error]:', err.message);
-    res.status(500).json({ error: 'Failed to share playlist: ' + err.message });
+    sendSafeError(res, 500, 'Failed to share playlist', err, "ProfileRoute");
   }
 });
 
@@ -803,7 +804,7 @@ router.get('/shared-playlist/:playlistId', async (req, res) => {
     return res.status(404).json({ error: 'Shared playlist not found' });
   } catch (err) {
     console.error('[Get Shared Playlist Error]:', err.message);
-    res.status(500).json({ error: 'Failed to retrieve shared playlist: ' + err.message });
+    sendSafeError(res, 500, 'Failed to retrieve shared playlist', err, "ProfileRoute");
   }
 });
 
@@ -847,7 +848,7 @@ router.get('/playlist/:playlistId', authenticateToken, async (req, res) => {
       userRole: role
     });
   } catch (err) {
-    res.status(500).json({ error: 'Failed to fetch playlist: ' + err.message });
+    sendSafeError(res, 500, 'Failed to fetch playlist', err, "ProfileRoute");
   }
 });
 
@@ -862,7 +863,7 @@ router.get('/listening-stats', authenticateToken, async (req, res) => {
     res.json(result);
   } catch (err) {
     console.error('[Listening Stats Route Error]:', err.message);
-    res.status(500).json({ error: 'Failed to retrieve listening statistics: ' + err.message });
+    sendSafeError(res, 500, 'Failed to retrieve listening statistics', err, "ProfileRoute");
   }
 });
 

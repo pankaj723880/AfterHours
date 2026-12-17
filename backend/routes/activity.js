@@ -164,7 +164,7 @@ router.post('/log', authenticateToken, async (req, res) => {
     res.status(201).json({ logged: true, id: activity._id });
   } catch (err) {
     console.error('[Activity Log Error]:', err.message);
-    res.status(500).json({ error: 'Failed to record activity: ' + err.message });
+    res.status(500).json({ error: 'Failed to record activity' });
   }
 });
 
