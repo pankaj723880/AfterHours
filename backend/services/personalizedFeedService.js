@@ -45,10 +45,57 @@ export function detectTrackLanguage(text = '', artist = '') {
   return 'hindi';
 }
 
+// Per-user + time-slot home feed cache (20-minute TTL, bounded to 500 entries)
+const HOME_FEED_CACHE_TTL_MS = 20 * 60 * 1000;
+const HOME_FEED_CACHE_MAX_ENTRIES = 500;
+const homeFeedCache = new Map();
+
+export function getTimeSlot(date = new Date()) {
+  const hour = date.getHours();
+  if (hour >= 5 && hour < 12) return 'morning';
+  if (hour >= 12 && hour < 17) return 'afternoon';
+  if (hour >= 17 && hour < 22) return 'evening';
+  return 'late_night';
+}
+
+export function buildCompactUserSignal(pref = null) {
+  if (!pref || typeof pref !== 'object') {
+    return {
+      topArtists: [],
+      topGenres: [],
+      preferredLanguages: [],
+      recentTrackIds: [],
+      dislikedCount: 0,
+    };
+  }
+  return {
+    topArtists: (pref.topArtists || []).map(a => a?.name).filter(Boolean).slice(0, 5),
+    topGenres: (pref.topGenres || []).map(g => g?.name).filter(Boolean).slice(0, 4),
+    preferredLanguages: (pref.preferredLanguages || []).map(l => l?.name).filter(Boolean).slice(0, 3),
+    recentTrackIds: (pref.recentTracks || []).map(t => t?.trackId).filter(Boolean).slice(0, 15),
+    dislikedCount: Array.isArray(pref.dislikedTrackIds) ? pref.dislikedTrackIds.length : 0,
+  };
+}
+
 /**
  * Service to manage cached catalog songs and build personalized home feeds.
  */
 export const personalizedFeedService = {
+  _homeFeedCache: homeFeedCache,
+
+  invalidateHomeFeedCache(userId = null, guestId = null) {
+    const uid = userId ? String(userId) : null;
+    const gid = guestId ? String(guestId) : null;
+    if (!uid && !gid) return 0;
+    let removed = 0;
+    for (const key of homeFeedCache.keys()) {
+      if ((uid && key.startsWith(`u:${uid}:`)) || (gid && key.startsWith(`g:${gid}:`))) {
+        homeFeedCache.delete(key);
+        removed++;
+      }
+    }
+    return removed;
+  },
   /**
    * Upsert a track into the CachedSong collection.
    * Strictly enforces durationSec >= 75 and clean music track criteria.
@@ -145,8 +192,20 @@ export const personalizedFeedService = {
 
   /**
    * Generates a personalized home feed tailored to the user/guest while minimizing YouTube quota.
+   * Uses a 20-minute per-user + time-slot TTL cache that invalidates on new listening/like events.
    */
-  async getPersonalizedHomeFeed({ userId = null, guestId = null, limit = 12 } = {}) {
+  async getPersonalizedHomeFeed({ userId = null, guestId = null, limit = 12, forceRefresh = false } = {}) {
+    const timeSlot = getTimeSlot();
+    const principalKey = userId ? `u:${String(userId)}` : (guestId ? `g:${String(guestId)}` : 'anon');
+    const cacheKey = `${principalKey}:${timeSlot}:${limit}`;
+
+    if (!forceRefresh) {
+      const cached = homeFeedCache.get(cacheKey);
+      if (cached && (Date.now() - cached.cachedAt < HOME_FEED_CACHE_TTL_MS)) {
+        return { ...cached.payload, cached: true };
+      }
+    }
+
     await this.ensureCoreCatalogSeeded();
 
     let pref = null;
@@ -335,15 +394,26 @@ export const personalizedFeedService = {
     const radioPool = radioCandidates.length >= 4 ? radioCandidates : scoredTracks.slice(0, Math.max(limit * 2, 20));
     const radio = shuffleArray(radioPool);
 
-    return {
+    const payload = {
       success: true,
       userType: userId ? 'authenticated' : (guestId ? 'guest' : 'anonymous'),
+      timeSlot,
+      compactSignal: buildCompactUserSignal(pref),
       hasPersonalization: Boolean(pref && (topArtists.length > 0 || (pref.recentTracks || []).length > 0)),
       trendingSongs: trending.slice(0, limit),
       popularAlbums: albums.slice(0, limit),
       popularRadio: radio.slice(0, limit),
       trendingPoolSize: trending.length,
-      popularAlbumsPoolSize: albums.length
+      popularAlbumsPoolSize: albums.length,
+      cached: false
     };
+
+    if (homeFeedCache.size >= HOME_FEED_CACHE_MAX_ENTRIES) {
+      const oldestKey = homeFeedCache.keys().next().value;
+      if (oldestKey) homeFeedCache.delete(oldestKey);
+    }
+    homeFeedCache.set(cacheKey, { cachedAt: Date.now(), payload });
+
+    return payload;
   }
 };

@@ -38,6 +38,7 @@ import activityRoutes from './routes/activity.js';
 import moodRoutes from './routes/mood.js';
 import radioRoutes from './routes/radio.js';
 import recommendationRoutes, { handleListeningEvent } from './routes/recommendations.js';
+import homeFeedRoutes from './routes/homeFeed.js';
 import { listeningEventService } from './services/listeningEventService.js';
 import { analyticsService } from './services/analyticsService.js';
 import analyticsRoutes from './routes/analytics.js';
@@ -2251,7 +2252,8 @@ app.use(['/api/mood', '/mood'], moodRoutes);
 // Mount Verified Real Indian Radio Streaming Routes
 app.use(['/api/radio', '/radio'], radioRoutes);
 
-// Mount Gemini AI-Powered Personalized Recommendations & Listening Events
+// Mount Unified Home Page Feed & Personalized Recommendations
+app.use(['/api/home-feed', '/home-feed'], homeFeedRoutes);
 app.use(['/api/recommendations', '/recommendations'], recommendationRoutes);
 app.use(['/api/analytics', '/analytics'], analyticsRoutes);
 app.post('/api/listening-events', optionalAuth, async (req, res, next) => {

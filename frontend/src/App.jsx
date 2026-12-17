@@ -46,6 +46,7 @@ const PlayerSettingsModal = lazyWithRetry(() => import('./components/Player/Play
 const SuggestedForYouSection = lazyWithRetry(() => import('./components/Player/SuggestedForYouSection'), 'retry_suggested');
 const MoodToMusicSection = lazyWithRetry(() => import('./components/Mood/MoodToMusicSection'), 'retry_mood');
 const PersonalizedRecommendationsSection = lazyWithRetry(() => import('./components/Recommendations/PersonalizedRecommendationsSection'), 'retry_recs');
+const UnifiedHomeFeed = lazyWithRetry(() => import('./components/Recommendations/UnifiedHomeFeed'), 'retry_unified_home');
 const LoopraAiCompanion = lazyWithRetry(() => import('./components/AiMusicCompanion/LoopraAiCompanion'), 'retry_ai');
 const VoiceAgentModal = lazyWithRetry(() => import('./components/VoiceAgent/VoiceAgentModal'), 'retry_voice');
 const LoopraCanvas = lazyWithRetry(() => import('./components/Player/LoopraCanvas'), 'retry_canvas');
@@ -143,6 +144,7 @@ import {
   enqueueAddToQueue,
   resolveNextTrack,
 } from './utils/playbackQueueEngine';
+import { getCachedApi, setCachedApi } from './utils/apiCache';
 import { filterSingleSongs, isSingleSong, isCleanMusicTrack, isValidMusicTrack, sanitizeTrack, parseDurationToSeconds } from './services/songFilter';
 import { curateSwipeDeck, filterStrictSoloTracks } from './services/swipeCurationService';
 const RatingPopupModal = lazyWithRetry(() => import('./components/Rating/RatingPopupModal'), 'retry_rating');
@@ -268,17 +270,24 @@ socket.on('listening_stats_updated', (data) => {
 });
 
 const fetchFromBackend = async (query, options = {}) => {
-  const timeoutMs = options.timeoutMs || 25000;
+  // 45s default timeout so Render free-tier cold starts have time to wake up instead of failing early
+  const timeoutMs = options.timeoutMs || 45000;
   const callerSignal = options.signal;
 
   if (callerSignal && callerSignal.aborted) {
     throw new DOMException('Aborted', 'AbortError');
   }
 
-  const { limit, pageToken } = options;
+  const { limit, pageToken, bypassCache = false } = options;
   let path = `/api/youtube/search?q=${encodeURIComponent(query)}`;
   if (limit) path += `&limit=${encodeURIComponent(limit)}`;
   if (pageToken) path += `&pageToken=${encodeURIComponent(pageToken)}`;
+
+  const searchCacheKey = `yt_search:${path}`;
+  const cachedEntry = !bypassCache ? getCachedApi(searchCacheKey, 20 * 60 * 1000) : null;
+  if (cachedEntry?.data && !cachedEntry.isStale) {
+    return cachedEntry.data;
+  }
 
   // Function to execute a fetch attempt with its own bounded timeout and caller cancellation listener
   const attemptFetch = async (targetUrl, attemptTimeoutMs) => {
@@ -340,10 +349,18 @@ const fetchFromBackend = async (query, options = {}) => {
     if (!parsed.ok) {
       throw new Error(parsed.error);
     }
-    return parsed.data || { items: [] };
+    const result = parsed.data || { items: [] };
+    if (Array.isArray(result.items) && result.items.length > 0) {
+      setCachedApi(searchCacheKey, result);
+    }
+    return result;
   } catch (err) {
     if (callerSignal && callerSignal.aborted) {
       throw new DOMException('Aborted', 'AbortError');
+    }
+    if (cachedEntry?.data) {
+      console.warn('Backend waking up — serving stale cached search results for:', query);
+      return cachedEntry.data;
     }
     if (err?.name !== 'AbortError') {
       console.warn("Backend fetch notice:", err.message);
@@ -2880,35 +2897,45 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
   useEffect(() => {
     const activeTrack = currentSong;
     const currentId = activeTrack?.id || activeTrack?.videoId;
-    if (!currentId || !duration || duration <= 0) return;
-    const progress = currentTime / duration;
-    if (progress < 0.85) return;
-    if (prefetchedTrackIdRef.current === currentId) return;
-    prefetchedTrackIdRef.current = currentId;
+    if (!currentId || !isPlaying) return;
 
-    const activeContext = contextQueueRef.current.length > 0 ? contextQueueRef.current : queueRef.current;
-    const curContextIdx = activeContext.findIndex(t => (t?.id || t?.videoId) === currentId);
-    const nextRes = resolveNextTrack({
-      currentTrack: activeTrack,
-      userQueue: userQueueRef.current || [],
-      contextQueue: activeContext || [],
-      contextIndex: curContextIdx >= 0 ? curContextIdx : 0,
-      shuffle: Boolean(isShuffle),
-      repeatMode: isRepeat || 'off',
-      autoplay: Boolean(isContinuousListeningRef.current),
-    });
+    const checkAndPrefetch = () => {
+      const cur = currentTimeRef.current || 0;
+      const dur = durationRef.current || 0;
+      if (dur <= 0) return;
+      const progress = cur / dur;
+      if (progress < 0.85) return;
+      if (prefetchedTrackIdRef.current === currentId) return;
+      prefetchedTrackIdRef.current = currentId;
 
-    const nextTrack = nextRes?.track;
-    const nextId = nextTrack?.id || nextTrack?.videoId;
-    if (!nextId || nextId === currentId) return;
+      const activeContext = contextQueueRef.current.length > 0 ? contextQueueRef.current : queueRef.current;
+      const curContextIdx = activeContext.findIndex(t => (t?.id || t?.videoId) === currentId);
+      const nextRes = resolveNextTrack({
+        currentTrack: activeTrack,
+        userQueue: userQueueRef.current || [],
+        contextQueue: activeContext || [],
+        contextIndex: curContextIdx >= 0 ? curContextIdx : 0,
+        shuffle: Boolean(isShuffle),
+        repeatMode: isRepeat || 'off',
+        autoplay: Boolean(isContinuousListeningRef.current),
+      });
 
-    // Warm thumbnail & backend captions cache without blocking playback
-    if (nextTrack.thumbnail && typeof Image !== 'undefined') {
-      const img = new Image();
-      img.src = nextTrack.thumbnail;
-    }
-    fetch(getApiUrl(`/api/youtube/captions/${encodeURIComponent(nextId)}`)).catch(() => {});
-  }, [currentTime, duration, currentSong, isShuffle, isRepeat]);
+      const nextTrack = nextRes?.track;
+      const nextId = nextTrack?.id || nextTrack?.videoId;
+      if (!nextId || nextId === currentId) return;
+
+      // Warm thumbnail & backend captions cache without blocking playback
+      if (nextTrack.thumbnail && typeof Image !== 'undefined') {
+        const img = new Image();
+        img.src = nextTrack.thumbnail;
+      }
+      fetch(getApiUrl(`/api/youtube/captions/${encodeURIComponent(nextId)}`)).catch(() => {});
+    };
+
+    checkAndPrefetch();
+    const timer = setInterval(checkAndPrefetch, 2000);
+    return () => clearInterval(timer);
+  }, [currentSong, isPlaying, isShuffle, isRepeat]);
 
   const lastEndedTrackIdRef = useRef(null);
   const lastEndedTimestampRef = useRef(0);
@@ -10640,6 +10667,21 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
               />
             )}
 
+            {!showAllTrending && !showAllArtists && !showAllAlbums && !showAllRadio && (
+              <UnifiedHomeFeed
+                authToken={authToken}
+                currentSong={currentSong}
+                isPlaying={isPlaying}
+                onPlayTrack={(track, list) => {
+                  if (Array.isArray(list) && list.length > 0) {
+                    replaceContextQueue(list);
+                  }
+                  playSong(track);
+                }}
+                onAddToQueue={addToQueue}
+              />
+            )}
+
             {/* Premium Feature Shortcut Cards */}
             {USE_COMPACT_V2_UI ? (
               <CompactFeatureDeckV2 onNavigate={handleStationSelect} />
@@ -10647,6 +10689,21 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
               <FeatureShortcuts 
                 onNavigate={handleStationSelect}
                 onOpenInsights={() => setIsStatsOpen(true)}
+              />
+            )}
+
+            {!showAllTrending && !showAllArtists && !showAllAlbums && !showAllRadio && (
+              <UnifiedHomeFeed
+                authToken={authToken}
+                currentSong={currentSong}
+                isPlaying={isPlaying}
+                onPlayTrack={(track, list) => {
+                  if (Array.isArray(list) && list.length > 0) {
+                    replaceContextQueue(list);
+                  }
+                  playSong(track);
+                }}
+                onAddToQueue={addToQueue}
               />
             )}
 

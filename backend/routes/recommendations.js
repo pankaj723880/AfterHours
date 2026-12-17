@@ -4,6 +4,7 @@ import { authenticateToken, optionalAuth } from '../middleware/auth.js';
 import { recommendationEngine } from '../services/recommendationEngine.js';
 import { listeningEventService } from '../services/listeningEventService.js';
 import { personalizedFeedService } from '../services/personalizedFeedService.js';
+import { homeFeedService } from '../services/homeFeedService.js';
 import UserMusicPreference from '../models/UserMusicPreference.js';
 import { catalogService } from '../services/catalogService.js';
 import { TrackDeduplicator, getCanonicalSongKey, cleanSongTitle } from '../services/recommendationHistoryService.js';
@@ -39,17 +40,19 @@ router.get('/home-feed', optionalAuth, async (req, res) => {
     const userId = req.user?._id || req.user?.userId || req.user?.id || null;
     const guestId = (req.query.guestId || req.headers['x-guest-id'] || '').toString().trim() || null;
     const limit = Math.max(4, Math.min(30, parseInt(req.query.limit, 10) || 12));
+    const forceRefresh = req.query.refresh === 'true';
 
     const feed = await personalizedFeedService.getPersonalizedHomeFeed({
       userId,
       guestId,
-      limit
+      limit,
+      forceRefresh
     });
 
     res.json(feed);
   } catch (err) {
     console.error('[Recommendations Home-Feed Error]:', err.message);
-    res.status(500).json({ error: 'Failed to generate personalized home feed: ' + err.message });
+    res.status(500).json({ error: 'Failed to generate personalized home feed' });
   }
 });
 
@@ -223,6 +226,12 @@ const handleListeningEvent = async (req, res) => {
       language
     });
 
+    // Invalidate per-user home feed cache when a new play/like/skip event is recorded
+    if (result?.recorded) {
+      personalizedFeedService.invalidateHomeFeedCache(userId, guestId);
+      homeFeedService.invalidateHomeFeed(userId, guestId);
+    }
+
     const io = req.app_io || req.app?.get('io');
     if (io && result.recorded && userId) {
       try {
@@ -241,7 +250,7 @@ const handleListeningEvent = async (req, res) => {
     });
   } catch (err) {
     console.error('[Listening Event Log Error]:', err.message);
-    res.status(500).json({ error: 'Failed to record listening event: ' + err.message });
+    res.status(500).json({ error: 'Failed to record listening event' });
   }
 };
 
