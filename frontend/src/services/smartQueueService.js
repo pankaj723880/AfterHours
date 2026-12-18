@@ -4,7 +4,7 @@
 // Tier 2: Manually added queue tracks
 // Tier 3: Context-aware Smart Queue (5 similar + 5 discovery)
 import { getApiUrl } from '../utils/apiUrl';
-import { getCleanThumbnail, isThumbnailUrlFormatValid } from '../utils/thumbnailValidator';
+import { getCleanThumbnail, isThumbnailUrlFormatValid, isVideoIdRestricted } from '../utils/thumbnailValidator';
 import { isValidMusicTrack } from './songFilter';
 
 const smartQueueCache = new Map();
@@ -12,6 +12,23 @@ const SMART_Q_LS_KEY = 'loopra_smart_q_cache_v1';
 const SMART_Q_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const SMART_Q_MAX_ENTRIES = 80;
 const inFlightPrefetches = new Set();
+const SMART_Q_FETCH_TIMEOUT_MS = 8000;
+const SMART_Q_BACKOFF_BASE_MS = 5000;
+const SMART_Q_BACKOFF_MAX_MS = 60000;
+
+let consecutiveSmartQFailures = 0;
+let smartQBackoffUntil = 0;
+
+function recordSmartQFailure() {
+  consecutiveSmartQFailures += 1;
+  const delay = Math.min(SMART_Q_BACKOFF_MAX_MS, SMART_Q_BACKOFF_BASE_MS * Math.pow(2, consecutiveSmartQFailures - 1));
+  smartQBackoffUntil = Date.now() + delay;
+}
+
+function resetSmartQBackoff() {
+  consecutiveSmartQFailures = 0;
+  smartQBackoffUntil = 0;
+}
 
 const readLsCacheMap = () => {
   if (typeof window === 'undefined' || !window.localStorage) return {};
@@ -99,13 +116,17 @@ export const smartQueueService = {
    * Background pre-fetch ~10 related tracks for each track in the Smart Q list
    */
   async prefetchRelatedForList(tracks = []) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (Date.now() < smartQBackoffUntil) return;
+
     const targets = (tracks || []).filter(t => t && !this.getCachedRelated(t)).slice(0, 10);
     if (targets.length === 0) return;
 
     const concurrency = 2;
     let idx = 0;
+    let abortedByFailure = false;
     const worker = async () => {
-      while (idx < targets.length) {
+      while (idx < targets.length && !abortedByFailure && Date.now() >= smartQBackoffUntil) {
         const t = targets[idx++];
         const key = this.getTrackCacheKey(t);
         if (!key || inFlightPrefetches.has(key) || this.getCachedRelated(t)) continue;
@@ -113,7 +134,9 @@ export const smartQueueService = {
         try {
           await this.fetchRecommendations(t, { forceRefresh: false });
         } catch (_) {
-          // Non-blocking background prefetch
+          // Stop further background prefetching on network/wake failure
+          abortedByFailure = true;
+          break;
         } finally {
           inFlightPrefetches.delete(key);
         }
@@ -203,12 +226,51 @@ export const smartQueueService = {
     if (forceRefresh) params.set('refresh', 'true');
 
     const endpointUrl = getApiUrl(`/api/recommendations/similar?${params.toString()}`);
-    const res = await fetch(endpointUrl, { signal });
-    if (!res.ok) {
-      throw new Error(`SmartQueue recommendation fetch failed with status ${res.status}`);
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return { related: [], discover: [], items: [] };
+    }
+    if (!forceRefresh && Date.now() < smartQBackoffUntil) {
+      return { related: [], discover: [], items: [] };
     }
 
-    const data = await res.json();
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => {
+      try { controller.abort(); } catch (_) {}
+    }, SMART_Q_FETCH_TIMEOUT_MS);
+    const onCallerAbort = () => {
+      try { controller.abort(); } catch (_) {}
+    };
+    if (signal) {
+      if (signal.aborted) {
+        clearTimeout(timeoutId);
+        return { related: [], discover: [], items: [] };
+      }
+      signal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+
+    let data;
+    try {
+      const res = await fetch(endpointUrl, { signal: controller.signal });
+      if (!res.ok) {
+        if (res.status >= 500 || res.status === 429) {
+          recordSmartQFailure();
+        }
+        throw new Error(`SmartQueue recommendation fetch failed with status ${res.status}`);
+      }
+      resetSmartQBackoff();
+      data = await res.json();
+    } catch (err) {
+      if (err?.name !== 'AbortError' || !signal?.aborted) {
+        recordSmartQFailure();
+      }
+      throw err;
+    } finally {
+      clearTimeout(timeoutId);
+      if (signal) {
+        signal.removeEventListener('abort', onCallerAbort);
+      }
+    }
     if (!data || (!Array.isArray(data.related) && !Array.isArray(data.items))) {
       return { related: [], discover: [], items: [] };
     }
@@ -222,7 +284,7 @@ export const smartQueueService = {
       const result = [];
       for (const item of (rawList || [])) {
         const id = this.getTrackId(item);
-        if (!id || seenIds.has(id.toLowerCase())) continue;
+        if (!id || seenIds.has(id.toLowerCase()) || isVideoIdRestricted(id)) continue;
         if (!isValidMusicTrack(item)) continue;
 
         const itemTitleClean = String(item.title || '').toLowerCase().replace(/[^a-z0-9]/g, '');

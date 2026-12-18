@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Play, Plus, Check, RefreshCw, AlertCircle } from 'lucide-react';
-import { getCleanThumbnail, isThumbnailUrlFormatValid } from '../../utils/thumbnailValidator';
+import { getCleanThumbnail, isThumbnailUrlFormatValid, isVideoIdRestricted } from '../../utils/thumbnailValidator';
 import { sanitizeTrackMetadata } from '../../utils/mediaSessionManager';
 import { CURATED_STATION_TRACKS } from '../../constants/curatedPlaylists';
 import { getApiUrl } from '../../utils/apiUrl';
@@ -17,10 +17,11 @@ let global429CooldownUntil = 0;
  * Generate a resilient offline/catalog fallback list of 10 relevant tracks
  * from CURATED_STATION_TRACKS when network or API rate limits (HTTP 429) hit.
  */
-const generateCatalogFallback = (currentSong) => {
+const generateCatalogFallback = (currentSong, extraPool = []) => {
   if (!currentSong) return [];
 
-  const curId = String(currentSong?.id || currentSong?.videoId || currentSong?.youtubeId || '').trim().toLowerCase();
+  const rawCurId = typeof currentSong?.id === 'object' ? currentSong?.id?.videoId : currentSong?.id;
+  const curId = String(rawCurId || currentSong?.videoId || currentSong?.youtubeId || '').trim().toLowerCase();
   const curTitle = String(currentSong?.title || '').trim().toLowerCase();
   const cleanCurTitle = curTitle.replace(/[^a-z0-9]/g, '');
   const curArtist = String(currentSong?.artist || currentSong?.channel || '').trim().toLowerCase();
@@ -31,14 +32,19 @@ const generateCatalogFallback = (currentSong) => {
   if (curId) seenIds.add(curId);
 
   try {
-    for (const stationKey of Object.keys(CURATED_STATION_TRACKS || {})) {
-      const list = CURATED_STATION_TRACKS[stationKey];
+    const stationLists = [
+      ...(Array.isArray(extraPool) && extraPool.length > 0 ? [['context_pool', extraPool]] : []),
+      ...Object.keys(CURATED_STATION_TRACKS || {}).map((k) => [k, CURATED_STATION_TRACKS[k]]),
+    ];
+
+    for (const [stationKey, list] of stationLists) {
       if (!Array.isArray(list)) continue;
 
       for (const item of list) {
         if (!item) continue;
-        const rawId = String(item.id || item.youtubeId || item.videoId || '').trim();
-        if (!rawId || seenIds.has(rawId.toLowerCase())) continue;
+        const itemObjId = typeof item.id === 'object' ? item.id?.videoId : item.id;
+        const rawId = String(itemObjId || item.youtubeId || item.videoId || '').trim();
+        if (!rawId || seenIds.has(rawId.toLowerCase()) || isVideoIdRestricted(rawId)) continue;
 
         const rawTitle = String(item.title || '').trim().toLowerCase();
         const cleanTitle = rawTitle.replace(/[^a-z0-9]/g, '');
@@ -91,7 +97,7 @@ const generateCatalogFallback = (currentSong) => {
     const item = entry.rawItem;
     const songId = entry.rawId;
 
-    const sanitizedMeta = sanitizeTrackMetadata(item);
+    const sanitizedMeta = sanitizeTrackMetadata(item.title, item.artist || item.channel);
     const thumb = getCleanThumbnail(item, songId);
     if (!isThumbnailUrlFormatValid(thumb)) continue;
 
@@ -143,6 +149,10 @@ export default function SuggestedForYouSection({
   onPlaySong,
   onAddToQueue,
   queue = [],
+  fallbackPool = [],
+  isContinuousListening = true,
+  onToggleContinuousListening = null,
+  onOpenQueue = null,
   onSuggestionsLoaded
 }) {
   const [suggestions, setSuggestions] = useState([]);
@@ -158,14 +168,15 @@ export default function SuggestedForYouSection({
   });
 
   // Extract clean primitive identifiers to avoid object reference churning
-  const trackId = currentSong?.id || currentSong?.videoId || '';
-  const trackTitle = currentSong?.title || '';
-  const trackArtist = currentSong?.artist || currentSong?.channel || '';
-  const trackGenre = currentSong?.genre || '';
-  const trackMood = currentSong?.mood || '';
-  const trackCategory = currentSong?.category || '';
-  const trackType = currentSong?.songType || currentSong?.type || '';
-  const trackMovie = currentSong?.movie || currentSong?.album || '';
+  const rawTrackId = typeof currentSong?.id === 'object' ? currentSong?.id?.videoId : currentSong?.id;
+  const trackId = String(rawTrackId || currentSong?.videoId || currentSong?.youtubeId || '').trim();
+  const trackTitle = String(currentSong?.title || currentSong?.snippet?.title || '');
+  const trackArtist = String(currentSong?.artist || currentSong?.channel || currentSong?.snippet?.channelTitle || '');
+  const trackGenre = String(currentSong?.genre || '');
+  const trackMood = String(currentSong?.mood || '');
+  const trackCategory = String(currentSong?.category || '');
+  const trackType = String(currentSong?.songType || currentSong?.type || '');
+  const trackMovie = String(currentSong?.movie || currentSong?.album || '');
 
   const primaryKey = String(trackId || trackTitle || '').trim().toLowerCase();
 
@@ -212,8 +223,8 @@ export default function SuggestedForYouSection({
       const remainingSec = Math.max(1, Math.ceil((global429CooldownUntil - now) / 1000));
       setCooldownRemaining(remainingSec);
       setLoading(false);
-      // Smoothly fall back to curated catalog so suggestions is never stuck empty
-      const catalogFallback = generateCatalogFallback(currentSong);
+      // Smoothly fall back to context/curated catalog so suggestions is never stuck empty
+      const catalogFallback = generateCatalogFallback(currentSong, fallbackPool);
       if (catalogFallback.length > 0) {
         setSuggestions(catalogFallback);
         setError(null);
@@ -282,7 +293,7 @@ export default function SuggestedForYouSection({
           setCooldownRemaining(Math.ceil(cooldownMs / 1000));
 
           // Return fallback immediately to avoid throwing error and leaving UI blank
-          const catalogFallback = generateCatalogFallback(currentSong);
+          const catalogFallback = generateCatalogFallback(currentSong, fallbackPool);
           if (catalogFallback.length > 0) {
             return { items: catalogFallback, _isFallback: true };
           }
@@ -317,8 +328,9 @@ export default function SuggestedForYouSection({
           const sanitizeGroup = (rawList) => {
             const cleaned = [];
             for (const item of (rawList || [])) {
-              const id = String(item.id || item.videoId || item.youtubeId || '').trim();
-              if (!id || seenIds.has(id.toLowerCase())) continue;
+              const rawItemId = typeof item?.id === 'object' ? item?.id?.videoId : item?.id;
+              const id = String(rawItemId || item?.videoId || item?.youtubeId || '').trim();
+              if (!id || seenIds.has(id.toLowerCase()) || isVideoIdRestricted(id)) continue;
 
               const itemTitleLower = String(item.title || '').toLowerCase().trim();
               const cleanItemTitle = itemTitleLower.replace(/[^a-z0-9]/g, '');
@@ -338,7 +350,7 @@ export default function SuggestedForYouSection({
               const thumb = getCleanThumbnail(item, id);
               if (!isThumbnailUrlFormatValid(thumb)) continue;
 
-              const meta = sanitizeTrackMetadata(item);
+              const meta = sanitizeTrackMetadata(item.title, item.artist || item.channel);
 
               seenIds.add(id.toLowerCase());
               if (rootTitle.length >= 4) {
@@ -384,9 +396,9 @@ export default function SuggestedForYouSection({
           // Progressive rendering: immediately publish validated suggestions
           let combined = [...validRelated, ...validDiscover];
 
-          // If still less than 10, fill from curated catalog fallback
+          // If still less than 10, fill from context/curated catalog fallback
           if (combined.length < 10) {
-            const fallbackList = generateCatalogFallback(currentSong);
+            const fallbackList = generateCatalogFallback(currentSong, fallbackPool);
             for (const fb of fallbackList) {
               const fbId = String(fb.id || fb.videoId || '').toLowerCase().trim();
               if (fbId && !seenIds.has(fbId)) {
@@ -406,7 +418,7 @@ export default function SuggestedForYouSection({
           }
           return combined;
         } else {
-          const catalogFallback = generateCatalogFallback(currentSong);
+          const catalogFallback = generateCatalogFallback(currentSong, fallbackPool);
           if (catalogFallback.length > 0) {
             setSuggestions(catalogFallback);
             setError(null);
@@ -420,19 +432,21 @@ export default function SuggestedForYouSection({
         }
       })
       .catch((err) => {
-        if (err.name === 'AbortError') return;
-        const catalogFallback = generateCatalogFallback(currentSong);
+        if (err?.name === 'AbortError') return;
+        const catalogFallback = generateCatalogFallback(currentSong, fallbackPool);
         if (catalogFallback.length > 0) {
           setSuggestions(catalogFallback);
           setError(null);
           if (typeof onSuggestionsLoadedRef.current === 'function') {
-            onSuggestionsLoadedRef.current(catalogFallback);
+            try {
+              Promise.resolve(onSuggestionsLoadedRef.current(catalogFallback)).catch(() => {});
+            } catch (_) {}
           }
-        } else if (err.message && err.message.startsWith('RATE_LIMIT_')) {
+        } else if (typeof err?.message === 'string' && err.message.startsWith('RATE_LIMIT_')) {
           const sec = err.message.replace('RATE_LIMIT_', '');
           setError(`Rate limit reached. Please wait ${sec}s before retrying.`);
         } else {
-          console.warn('[SuggestedForYou] Failed to fetch suggestions:', err.message);
+          console.warn('[SuggestedForYou] Failed to fetch suggestions:', err?.message || 'Unknown error');
           setError('Failed to load suggestions');
         }
       })
@@ -486,6 +500,30 @@ export default function SuggestedForYouSection({
           )}
         </div>
         <div className="flex items-center gap-2">
+          {typeof onToggleContinuousListening === 'function' && (
+            <button
+              type="button"
+              onClick={onToggleContinuousListening}
+              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border transition cursor-pointer ${
+                isContinuousListening
+                  ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                  : 'bg-neutral-800 border-neutral-700 text-neutral-400 hover:text-white'
+              }`}
+              title="Toggle Continuous Autoplay"
+            >
+              {isContinuousListening ? 'Autoplay ON' : 'Autoplay OFF'}
+            </button>
+          )}
+          {typeof onOpenQueue === 'function' && (
+            <button
+              type="button"
+              onClick={onOpenQueue}
+              className="md:hidden px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white/5 hover:bg-white/10 text-neutral-300 border border-white/10 transition cursor-pointer"
+              title="View Up Next Queue"
+            >
+              Up Next ({queue.length})
+            </button>
+          )}
           {suggestions.length > 0 && !loading && (
             <span className="text-[10px] text-neutral-400 font-medium">
               {suggestions.length} tracks
@@ -543,7 +581,13 @@ export default function SuggestedForYouSection({
             return (
               <div
                 key={songId}
-                onClick={() => onPlaySong && onPlaySong(song)}
+                onClick={() => {
+                  if (typeof onPlaySong === 'function') {
+                    try {
+                      Promise.resolve(onPlaySong(song)).catch(() => {});
+                    } catch (_) {}
+                  }
+                }}
                 className="group relative w-full p-2 rounded-xl bg-neutral-900/80 hover:bg-neutral-800/90 border border-white/5 hover:border-amber-500/40 transition-all duration-150 cursor-pointer shadow-sm hover:shadow-md flex items-center gap-3 active:scale-[0.99]"
                 title={`Play "${song.title}"`}
               >
@@ -580,7 +624,11 @@ export default function SuggestedForYouSection({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (onAddToQueue) onAddToQueue(song, e);
+                    if (typeof onAddToQueue === 'function') {
+                      try {
+                        Promise.resolve(onAddToQueue(song, e)).catch(() => {});
+                      } catch (_) {}
+                    }
                   }}
                   className={`w-8 h-8 rounded-lg flex items-center justify-center transition cursor-pointer shrink-0 border ${
                     inQueue

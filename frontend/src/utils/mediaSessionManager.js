@@ -21,15 +21,26 @@ import {
  * Strips noisy YouTube suffixes, bracket tags, lyric/official clutter, and maps "Artist - Title" properly
  */
 export const sanitizeTrackMetadata = (rawTitle = '', rawArtist = '') => {
-  if (!rawTitle) return { title: 'Untitled Track', artist: rawArtist || 'Unknown Artist' };
+  let titleInput = rawTitle;
+  let artistInput = rawArtist;
 
-  let title = rawTitle
+  if (titleInput && typeof titleInput === 'object') {
+    artistInput = artistInput || titleInput.artist || titleInput.channel || titleInput.channelTitle || '';
+    titleInput = titleInput.title || titleInput.name || '';
+  }
+
+  const safeTitle = typeof titleInput === 'string' ? titleInput : '';
+  const safeArtist = typeof artistInput === 'string' ? artistInput : '';
+
+  if (!safeTitle.trim()) return { title: 'Untitled Track', artist: safeArtist.trim() || 'Unknown Artist' };
+
+  let title = safeTitle
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
     .replace(/&amp;/g, '&')
     .trim();
 
-  let artist = (rawArtist || '').trim();
+  let artist = safeArtist.trim();
 
   // 1. Strip common label suffixes from artist / channel title (e.g. "T-Series Official Channel" -> "T-Series")
   if (artist) {
@@ -71,7 +82,7 @@ export const sanitizeTrackMetadata = (rawTitle = '', rawArtist = '') => {
 
   // Fallback if cleaning stripped too aggressively
   if (!title) {
-    title = rawTitle.replace(/[\[\]\(\)]/g, '').trim() || 'Untitled Track';
+    title = safeTitle.replace(/[\[\]\(\)]/g, '').trim() || 'Untitled Track';
   }
 
   if (!artist || artist.toLowerCase() === 'unknown artist') {

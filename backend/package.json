@@ -8,7 +8,7 @@
     "dev": "node --watch server.js",
     "test": "npm run test:unit",
     "test:security": "node tests/security_tdd_audit.test.js",
-    "test:unit": "node tests/security_tdd_audit.test.js && node tests/cors_multi_domain.test.js && node tests/auth_and_routes.test.js && node tests/seo_audit_verification.test.js && node tests/document_title_verification.test.js && node tests/playback_queue_engine.test.js && node tests/personalized_feed_cache.test.js && node tests/home_feed_unified.test.js",
+    "test:unit": "node tests/security_tdd_audit.test.js && node tests/cors_multi_domain.test.js && node tests/auth_and_routes.test.js && node tests/seo_audit_verification.test.js && node tests/document_title_verification.test.js && node tests/playback_queue_engine.test.js && node tests/personalized_feed_cache.test.js && node tests/home_feed_unified.test.js && node tests/lyrics_sync.test.js",
     "test:integration": "node tests/admin.test.js",
     "test:e2e": "node tests/e2e_verification.js"
   },

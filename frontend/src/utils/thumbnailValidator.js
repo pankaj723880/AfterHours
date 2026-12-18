@@ -72,6 +72,70 @@ export function invalidateVideoIdClient(id) {
   }
 }
 
+const RESTRICTED_VIDEO_IDS_KEY = 'loopra_restricted_video_ids_v1';
+const RESTRICTED_VIDEO_MAX_ENTRIES = 300;
+const RESTRICTED_VIDEO_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+const loadRestrictedVideoIds = () => {
+  const map = new Map();
+  if (typeof window === 'undefined') return map;
+  const now = Date.now();
+  for (const storage of [window.sessionStorage, window.localStorage]) {
+    try {
+      const raw = storage?.getItem(RESTRICTED_VIDEO_IDS_KEY);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        for (const [vid, ts] of Object.entries(parsed)) {
+          if (typeof vid === 'string' && vid.trim() && typeof ts === 'number' && (now - ts) < RESTRICTED_VIDEO_TTL_MS) {
+            map.set(vid.trim(), ts);
+          }
+        }
+      }
+    } catch (_) {}
+  }
+  return map;
+};
+
+const RESTRICTED_VIDEO_IDS = loadRestrictedVideoIds();
+
+const persistRestrictedVideoIds = () => {
+  if (typeof window === 'undefined') return;
+  try {
+    const entries = Array.from(RESTRICTED_VIDEO_IDS.entries());
+    if (entries.length > RESTRICTED_VIDEO_MAX_ENTRIES) {
+      entries.sort((a, b) => b[1] - a[1]);
+      RESTRICTED_VIDEO_IDS.clear();
+      for (const [k, v] of entries.slice(0, RESTRICTED_VIDEO_MAX_ENTRIES)) {
+        RESTRICTED_VIDEO_IDS.set(k, v);
+      }
+    }
+    const payload = JSON.stringify(Object.fromEntries(RESTRICTED_VIDEO_IDS.entries()));
+    try { window.sessionStorage?.setItem(RESTRICTED_VIDEO_IDS_KEY, payload); } catch (_) {}
+    try { window.localStorage?.setItem(RESTRICTED_VIDEO_IDS_KEY, payload); } catch (_) {}
+  } catch (_) {}
+};
+
+export function isVideoIdRestricted(id) {
+  if (!id || typeof id !== 'string') return false;
+  const clean = id.trim();
+  const ts = RESTRICTED_VIDEO_IDS.get(clean);
+  if (!ts) return false;
+  if (Date.now() - ts >= RESTRICTED_VIDEO_TTL_MS) {
+    RESTRICTED_VIDEO_IDS.delete(clean);
+    return false;
+  }
+  return true;
+}
+
+export function markVideoIdRestricted(id) {
+  if (!id || typeof id !== 'string') return;
+  const clean = id.trim();
+  if (!clean) return;
+  RESTRICTED_VIDEO_IDS.set(clean, Date.now());
+  persistRestrictedVideoIds();
+}
+
 /**
  * Validates whether a thumbnail URL matches strict format rules:
  * - Must be a valid string with length >= 12

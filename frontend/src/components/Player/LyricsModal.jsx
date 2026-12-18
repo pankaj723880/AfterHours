@@ -10,6 +10,8 @@ export default function LyricsModal({
   const [lyricsData, setLyricsData] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
+  const [playerDuration, setPlayerDuration] = useState(0);
+  const [syncOffsetSec, setSyncOffsetSec] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [customSearch, setCustomSearch] = useState('');
   const [showSearchInput, setShowSearchInput] = useState(false);
@@ -17,15 +19,21 @@ export default function LyricsModal({
   const scrollContainerRef = useRef(null);
   const lastActiveIndexRef = useRef(-1);
 
-  // Poll current playback time when lyrics modal is open
+  // Poll current playback time and duration when lyrics modal is open
   useEffect(() => {
     if (!isOpen || !playerRef?.current) return;
     const interval = setInterval(() => {
       try {
-        if (playerRef.current.getCurrentTime) {
+        if (playerRef.current?.getCurrentTime) {
           const t = playerRef.current.getCurrentTime();
           if (typeof t === 'number' && !isNaN(t)) {
-            setCurrentTime(t);
+            setCurrentTime(Math.max(0, t));
+          }
+        }
+        if (playerRef.current?.getDuration) {
+          const d = playerRef.current.getDuration();
+          if (typeof d === 'number' && !isNaN(d) && d > 0) {
+            setPlayerDuration(d);
           }
         }
       } catch (e) {}
@@ -53,6 +61,8 @@ export default function LyricsModal({
     if (!isOpen || !currentSong) return;
     setShowSearchInput(false);
     setCustomSearch('');
+    setSyncOffsetSec(0);
+    lastActiveIndexRef.current = -1;
     loadLyrics(null, false);
   }, [isOpen, currentSong?.id, currentSong?.videoId]);
 
@@ -67,11 +77,13 @@ export default function LyricsModal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  // Determine active line index
+  // Determine active line index with clamped playback clock + optional user offset
+  const maxClock = playerDuration > 0 ? playerDuration : Number.MAX_SAFE_INTEGER;
+  const effectiveTime = Math.min(maxClock, Math.max(0, currentTime + syncOffsetSec));
   let activeIndex = -1;
   if (lyricsData?.isSynced && lyricsData.syncedLines.length > 0) {
     for (let i = 0; i < lyricsData.syncedLines.length; i++) {
-      if (currentTime >= lyricsData.syncedLines[i].time) {
+      if (effectiveTime >= lyricsData.syncedLines[i].time) {
         activeIndex = i;
       } else {
         break;
@@ -130,7 +142,11 @@ export default function LyricsModal({
                 <span>{currentSong?.channel || currentSong?.artist || 'Unknown Artist'}</span>
                 {lyricsData && (
                   <span className="text-[10px] px-2 py-0.5 rounded-full bg-neutral-800 text-neutral-300 font-mono border border-neutral-700/60">
-                    {lyricsData.isSynced ? '✨ Synchronized' : '📄 Plain Text'}
+                    {lyricsData.isSynced
+                      ? '✨ Synchronized'
+                      : lyricsData.syncMismatch
+                      ? '⚠️ Sync Unavailable (Version Mismatch)'
+                      : '📄 Plain Text'}
                   </span>
                 )}
               </p>
@@ -138,6 +154,34 @@ export default function LyricsModal({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {lyricsData?.isSynced && (
+              <div className="hidden sm:flex items-center gap-1 bg-neutral-800/90 border border-neutral-700/60 rounded-xl px-1.5 py-1 text-[10px] font-mono text-neutral-300">
+                <button
+                  type="button"
+                  onClick={() => setSyncOffsetSec((s) => Number((s - 0.5).toFixed(1)))}
+                  className="px-1.5 py-0.5 rounded hover:bg-neutral-700 text-neutral-300 cursor-pointer"
+                  title="Delay lyrics 0.5s"
+                >
+                  -0.5s
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSyncOffsetSec(0)}
+                  className="px-1 text-amber-400 cursor-pointer"
+                  title="Reset lyrics sync offset"
+                >
+                  {syncOffsetSec === 0 ? 'Sync' : `${syncOffsetSec > 0 ? '+' : ''}${syncOffsetSec}s`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSyncOffsetSec((s) => Number((s + 0.5).toFixed(1)))}
+                  className="px-1.5 py-0.5 rounded hover:bg-neutral-700 text-neutral-300 cursor-pointer"
+                  title="Advance lyrics 0.5s"
+                >
+                  +0.5s
+                </button>
+              </div>
+            )}
             <button
               onClick={() => setShowSearchInput(!showSearchInput)}
               className={`p-2 rounded-xl transition cursor-pointer text-xs flex items-center gap-1 ${
@@ -244,7 +288,7 @@ export default function LyricsModal({
                     ref={isActive ? activeLineRef : null}
                     onClick={() => {
                       if (playerRef?.current?.seekTo) {
-                        playerRef.current.seekTo(line.time, true);
+                        playerRef.current.seekTo(Math.max(0, line.time - syncOffsetSec), true);
                       }
                     }}
                     className={`transition-all duration-300 cursor-pointer font-display leading-relaxed ${

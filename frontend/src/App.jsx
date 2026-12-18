@@ -156,7 +156,9 @@ import {
   isThumbnailUrlFormatValid,
   getCleanThumbnail,
   validateThumbnailImage,
-  invalidateVideoIdClient
+  invalidateVideoIdClient,
+  isVideoIdRestricted,
+  markVideoIdRestricted
 } from './utils/thumbnailValidator';
 import {
   sanitizeTrackMetadata,
@@ -243,6 +245,10 @@ socket.on('connect_error', (err) => {
   }
 });
 
+socket.on('error', () => {
+  // Suppress uncaught socket error spam during Render cold starts / wakeups
+});
+
 socket.on('connect', () => {
   hasLoggedSocketWarn = false;
   socketReconnectAttempts = 0;
@@ -270,12 +276,17 @@ socket.on('listening_stats_updated', (data) => {
 });
 
 const fetchFromBackend = async (query, options = {}) => {
-  // 45s default timeout so Render free-tier cold starts have time to wake up instead of failing early
-  const timeoutMs = options.timeoutMs || 45000;
+  // Strict bounded timeout (default 10s for interactive search) with max 1 retry
+  const timeoutMs = options.timeoutMs || 10000;
   const callerSignal = options.signal;
 
   if (callerSignal && callerSignal.aborted) {
     throw new DOMException('Aborted', 'AbortError');
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    const cachedOffline = getCachedApi(`yt_search:/api/youtube/search?q=${encodeURIComponent(query)}`, 20 * 60 * 1000);
+    if (cachedOffline?.data) return cachedOffline.data;
+    throw new Error('You are offline. Check your internet connection and retry.');
   }
 
   const { limit, pageToken, bypassCache = false } = options;
@@ -302,7 +313,7 @@ const fetchFromBackend = async (query, options = {}) => {
 
     const timerId = setTimeout(() => {
       try {
-        attemptController.abort(new Error(`Backend request timed out after ${Math.round(attemptTimeoutMs / 1000)}s`));
+        attemptController.abort(new Error(`Search timed out after ${Math.round(attemptTimeoutMs / 1000)}s`));
       } catch (_) {
         attemptController.abort();
       }
@@ -314,6 +325,10 @@ const fetchFromBackend = async (query, options = {}) => {
         headers: {
           'X-Session-ID': getOrCreateSessionId()
         }
+      }, {
+        maxRetries: options.maxRetries ?? 1,
+        delays: [1200],
+        timeoutMs: attemptTimeoutMs,
       });
       clearTimeout(timerId);
       if (callerSignal) {
@@ -3141,8 +3156,8 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
         setSmartQueue(deduplicated);
         currentSuggestionsRef.current = deduplicated;
       }
-    } catch (err) {
-      console.warn('[SmartQueue] Background prefetch notice:', err.message);
+    } catch (_) {
+      // Fail silently during background prefetch if backend is waking/unreachable
     } finally {
       isPrefetchingSmartQueueRef.current = false;
     }
@@ -4972,6 +4987,27 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
     if (!song) return;
     const targetVideoId = song.id || song.videoId;
 
+    if (
+      !song.isRadio &&
+      !song.streamUrl &&
+      !song.isInternalAudio &&
+      !song.isOffline &&
+      targetVideoId &&
+      isVideoIdRestricted(targetVideoId)
+    ) {
+      if (consecutiveErrorSkipCountRef.current < 5) {
+        consecutiveErrorSkipCountRef.current += 1;
+        showToast?.(`Skipped restricted track "${song.title || 'Unknown'}"`, 2500);
+        setTimeout(() => {
+          handleNextSongRef.current?.();
+        }, 150);
+      } else {
+        setIsPlaying(false);
+        showToast?.('Playback restricted for this track. Please choose another song.', 3500);
+      }
+      return;
+    }
+
     // STEP 1: Immediate Offline Cache Check
     // If the song exists in IndexedDB (LoopraOfflineCacheDB), play the exact audio blob with ZERO internet
     getCachedAudioFromDB(targetVideoId).then(cachedRecord => {
@@ -5488,7 +5524,14 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
     const isAutoplay = isContinuousListeningRef.current;
 
     // 1. Priority User Queue (FIFO): always play manually queued / Play Next tracks first
-    const currentUserQ = userQueueRef.current || [];
+    const currentUserQ = (userQueueRef.current || []).filter(s => {
+      const sid = s?.id || s?.videoId;
+      return !sid || s?.isRadio || s?.isOffline || !isVideoIdRestricted(sid);
+    });
+    if (currentUserQ.length !== (userQueueRef.current || []).length) {
+      setUserQueue(currentUserQ);
+      userQueueRef.current = currentUserQ;
+    }
     if (currentUserQ.length > 0) {
       const [nextUserTrack, ...restUserQ] = currentUserQ;
       const nextUserId = nextUserTrack?.id || nextUserTrack?.videoId;
@@ -5506,8 +5549,11 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
       return;
     }
 
-    // 2. Remove played track from queue automatically on track advance / completion
-    let remainingQueue = [...currentQ];
+    // 2. Remove played track (and any restricted tracks) from queue automatically on track advance / completion
+    let remainingQueue = [...currentQ].filter(s => {
+      const sid = s?.id || s?.videoId;
+      return !sid || s?.isRadio || s?.isOffline || !isVideoIdRestricted(sid);
+    });
     if (currentId) {
       const finishedIndex = remainingQueue.findIndex(s => (s.id || s.videoId) === currentId);
       if (finishedIndex !== -1) {
@@ -5544,7 +5590,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
 
       const nextSmartTrack = smartCandidates.find(s => {
         const sid = s.id || s.videoId;
-        return sid && sid !== currentId;
+        return sid && sid !== currentId && !isVideoIdRestricted(sid);
       });
 
       if (nextSmartTrack) {
@@ -5595,19 +5641,28 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
       const curIndex = playlistSongs.findIndex(s => (s.id || s.videoId) === currentId);
 
       if (curIndex !== -1 && curIndex + 1 < playlistSongs.length) {
-        const nextPlaylistTrack = playlistSongs[curIndex + 1];
+        const nextPlaylistTrack = playlistSongs.slice(curIndex + 1).find(s => {
+          const sid = s?.id || s?.videoId;
+          return !sid || s?.isRadio || s?.isOffline || !isVideoIdRestricted(sid);
+        });
         if (nextPlaylistTrack) {
           playSong(nextPlaylistTrack);
           return;
         }
       } else if (curIndex !== -1 && curIndex + 1 >= playlistSongs.length && isRepeat === 'all') {
-        const loopTrack = playlistSongs[0];
+        const loopTrack = playlistSongs.find(s => {
+          const sid = s?.id || s?.videoId;
+          return !sid || s?.isRadio || s?.isOffline || !isVideoIdRestricted(sid);
+        });
         if (loopTrack) {
           playSong(loopTrack);
           return;
         }
       } else if (curIndex === -1) {
-        const firstPlaylistTrack = playlistSongs.find(s => (s.id || s.videoId) !== currentId) || playlistSongs[0];
+        const firstPlaylistTrack = playlistSongs.find(s => {
+          const sid = s?.id || s?.videoId;
+          return sid !== currentId && (!sid || s?.isRadio || s?.isOffline || !isVideoIdRestricted(sid));
+        }) || playlistSongs[0];
         if (firstPlaylistTrack) {
           playSong(firstPlaylistTrack);
           return;
@@ -5641,7 +5696,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
         const checkIdx = (startIdx + i) % poolLen;
         const candidate = seededPool[checkIdx];
         const candId = candidate?.id || candidate?.videoId;
-        if (candId && !recentHistoryIds.has(candId)) {
+        if (candId && !recentHistoryIds.has(candId) && !isVideoIdRestricted(candId)) {
           chosenTrack = candidate;
           aiSeededIndexRef.current = (checkIdx + 1) % poolLen;
           break;
@@ -5654,7 +5709,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
           const checkIdx = (startIdx + i) % poolLen;
           const candidate = seededPool[checkIdx];
           const candId = candidate?.id || candidate?.videoId;
-          if (candId && candId !== currentId) {
+          if (candId && candId !== currentId && !isVideoIdRestricted(candId)) {
             chosenTrack = candidate;
             aiSeededIndexRef.current = (checkIdx + 1) % poolLen;
             break;
@@ -5670,7 +5725,10 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
 
     // Continuous listening final fallback to trending songs if available
     if (isContinuousListeningRef.current && trendingSongs && trendingSongs.length > 0) {
-      const nextFallback = trendingSongs.find(s => (s.id || s.videoId) !== currentId) || trendingSongs[0];
+      const nextFallback = trendingSongs.find(s => {
+        const sid = s.id || s.videoId;
+        return sid !== currentId && !isVideoIdRestricted(sid);
+      }) || trendingSongs.find(s => (s.id || s.videoId) !== currentId) || trendingSongs[0];
       playSong(nextFallback);
       return;
     }
@@ -6339,6 +6397,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
     const cleanOrigin = rawOrigin ? rawOrigin.replace(/\/+$/, '') : '';
 
     playerRef.current = new window.YT.Player('yt-player-instance', {
+      host: 'https://www.youtube.com',
       height: '100%',
       width: '100%',
       videoId: videoId,
@@ -6559,6 +6618,18 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
           const isNotFound = (e.data === 100 || e.data === 2);
           const failedId = videoId || currentSongRef.current?.id || currentSongRef.current?.videoId;
 
+          if (isRestricted && failedId) {
+            markVideoIdRestricted(failedId);
+            if (Array.isArray(smartQueueRef.current) && smartQueueRef.current.length > 0) {
+              const filteredSmart = smartQueueRef.current.filter(s => (s?.id || s?.videoId) !== failedId);
+              smartQueueRef.current = filteredSmart;
+              setSmartQueue(filteredSmart);
+            }
+            if (Array.isArray(currentSuggestionsRef.current) && currentSuggestionsRef.current.length > 0) {
+              currentSuggestionsRef.current = currentSuggestionsRef.current.filter(s => (s?.id || s?.videoId) !== failedId);
+            }
+          }
+
           // Automatic embeddable alternative recovery (Strictly max 1 attempt per failed track ID to eliminate loops)
           if ((isRestricted || isNotFound) && failedId && !fallbackAttemptedRef.current[failedId] && currentSongRef.current) {
             fallbackAttemptedRef.current[failedId] = true;
@@ -6573,7 +6644,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                 const results = Array.isArray(data) ? data : (data.results || data.videos || []);
                 const alternative = results.find(r => {
                   const rId = r.id || r.videoId;
-                  if (!rId || rId === failedId) return false;
+                  if (!rId || rId === failedId || isVideoIdRestricted(rId)) return false;
                   // Verify candidate has matching title keywords to prevent playing completely unrelated song
                   const altTitle = (r.title || '').toLowerCase();
                   const targetWords = songToRecover.title.toLowerCase().split(/\s+/).filter(w => w.length > 3 && !['official', 'video', 'song', 'audio'].includes(w));
@@ -8666,7 +8737,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
   };
 
   const fetchYouTubeMusic = async (q) => {
-    const trimmedQuery = q.trim().toLowerCase();
+    const trimmedQuery = typeof q === 'string' ? q.trim().toLowerCase() : '';
     if (!trimmedQuery) return;
 
     // Abort any prior in-flight search request immediately to prevent race conditions
@@ -8737,7 +8808,8 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
     try {
       const data = await fetchFromBackend(trimmedQuery, {
         limit: 25,
-        timeoutMs: 8000,
+        timeoutMs: 10000,
+        maxRetries: 1,
         signal: searchController.signal
       });
 
@@ -8806,7 +8878,18 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
 
       if (currentReqId === searchRequestIdRef.current && activeSearchQueryRef.current === trimmedQuery) {
         console.warn("[Search Notice]:", err.message);
-        setSearchError(err.message?.includes('timed out') ? 'Search timed out. Please retry in a moment.' : (err.message || 'Unable to connect to search service. Please try again.'));
+        const msg = String(err?.message || '').toLowerCase();
+        let friendlyError = 'Unable to connect to search service. Please try again.';
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          friendlyError = 'You are offline. Please check your internet connection.';
+        } else if (msg.includes('429') || msg.includes('rate limit') || msg.includes('quota')) {
+          friendlyError = 'Search quota / rate limit reached. Please wait a few seconds and retry.';
+        } else if (msg.includes('503') || msg.includes('502') || msg.includes('waking')) {
+          friendlyError = 'Server is waking up. Please retry in a few seconds.';
+        } else if (msg.includes('timed out')) {
+          friendlyError = 'Search timed out. Please retry in a moment.';
+        }
+        setSearchError(friendlyError);
         setSearchResults([]);
         setSearchVisibleCount(0);
         setSearchNextPageToken(null);
@@ -8907,7 +8990,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
   };
 
   const handleSearchFromHome = (queryText) => {
-    const trimmed = (queryText || '').trim();
+    const trimmed = typeof queryText === 'string' ? queryText.trim() : '';
     if (!trimmed) return;
     setSearchQuery(trimmed);
     handleStationSelect('discover', { q: trimmed });
@@ -12926,6 +13009,10 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                   onPlaySong={playSong}
                   onAddToQueue={addToQueue}
                   queue={queue}
+                  fallbackPool={[...(contextQueue || []), ...(trendingSongs || [])]}
+                  isContinuousListening={isContinuousListening}
+                  onToggleContinuousListening={toggleContinuousListening}
+                  onOpenQueue={() => setMobileQueueTab('queue')}
                   onSuggestionsLoaded={handleSuggestionsLoaded}
                 />
                 </Suspense>

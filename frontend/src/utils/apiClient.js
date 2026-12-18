@@ -62,17 +62,32 @@ export async function fetchWithRetry(input, init = {}, options = {}) {
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort(new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`));
+    }, timeoutMs);
 
-    // Merge custom signal if provided
-    const combinedSignal = init.signal ? init.signal : controller.signal;
+    const onCallerAbort = () => {
+      try {
+        controller.abort(init.signal?.reason);
+      } catch (_) {}
+    };
+    if (init.signal) {
+      if (init.signal.aborted) {
+        clearTimeout(timeoutId);
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      init.signal.addEventListener('abort', onCallerAbort, { once: true });
+    }
 
     try {
       const res = await fetch(input, {
         ...init,
-        signal: combinedSignal
+        signal: controller.signal
       });
       clearTimeout(timeoutId);
+      if (init.signal) init.signal.removeEventListener('abort', onCallerAbort);
 
       if (COLD_START_STATUS_CODES.has(res.status)) {
         lastResponse = res;
@@ -96,7 +111,8 @@ export async function fetchWithRetry(input, init = {}, options = {}) {
       return res;
     } catch (err) {
       clearTimeout(timeoutId);
-      lastError = err;
+      if (init.signal) init.signal.removeEventListener('abort', onCallerAbort);
+      lastError = timedOut ? new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`) : err;
 
       if (attempt < maxRetries && init.signal?.aborted !== true) {
         activeRetriesCount++;
@@ -107,7 +123,7 @@ export async function fetchWithRetry(input, init = {}, options = {}) {
         pingServerHealth();
         continue;
       }
-      throw err;
+      throw lastError;
     }
   }
 

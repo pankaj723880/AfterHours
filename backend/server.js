@@ -12,6 +12,7 @@ import axios from 'axios';
 import ytSearch from 'yt-search';
 import { OAuth2Client } from 'google-auth-library';
 import User from './models/User.js';
+import CachedSong from './models/CachedSong.js';
 import AuditLog from './models/AuditLog.js';
 import ApiKey from './models/ApiKeyConfig.js';
 import { getEligibleKeys, recordKeySuccess, recordKeyFailure, getYoutubeKeyStatusSummary } from './services/keyResolverService.js';
@@ -2936,7 +2937,39 @@ app.get(['/api/youtube/search', '/api/search', '/search'], searchLimiter, async 
     console.error('[YouTube Search Notice]:', err.message);
   }
 
-  // 3. Resilient Curated Fallback if search scraper is rate-limited (e.g. 429) or empty
+  // 3. MongoDB CachedSong fallback before static curated fallback
+  if (mongoose.connection?.readyState === 1) {
+    try {
+      const safeRegex = new RegExp(queryStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').slice(0, 60), 'i');
+      const dbDocs = await CachedSong.find({
+        isCleanSingleSong: true,
+        $or: [{ title: safeRegex }, { artist: safeRegex }, { genre: safeRegex }]
+      })
+        .sort({ playCount: -1 })
+        .limit(limit)
+        .lean()
+        .maxTimeMS(1500);
+      if (Array.isArray(dbDocs) && dbDocs.length > 0) {
+        const items = dbDocs.map(d => ({
+          id: { videoId: d.videoId },
+          snippet: {
+            title: d.title,
+            channelTitle: d.artist || d.channel || 'Unknown Artist',
+            thumbnails: {
+              high: { url: d.thumbnail || `https://i.ytimg.com/vi/${d.videoId}/hqdefault.jpg` },
+              medium: { url: d.thumbnail || `https://i.ytimg.com/vi/${d.videoId}/mqdefault.jpg` },
+              default: { url: d.thumbnail || `https://i.ytimg.com/vi/${d.videoId}/mqdefault.jpg` }
+            }
+          }
+        }));
+        const resultPayload = { items, nextPageToken: null, source: 'db_cache' };
+        setCachedSearch(cacheKey, resultPayload);
+        return res.json(resultPayload);
+      }
+    } catch (_) {}
+  }
+
+  // 4. Resilient Curated Fallback if search scraper is rate-limited (e.g. 429) or empty
   const fallback = getCuratedFallback(queryStr);
   if (fallback) {
     const singleFallback = filterSingleSongs(fallback);
