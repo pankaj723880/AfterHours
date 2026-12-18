@@ -1,6 +1,8 @@
 import express from 'express';
+import mongoose from 'mongoose';
 import { authenticateToken, verifyToken } from '../middleware/auth.js';
 import { analyticsService } from '../services/analyticsService.js';
+import { sendSafeError } from '../utils/errorResponder.js';
 import UserLocation from '../models/UserLocation.js';
 
 const router = express.Router();
@@ -209,6 +211,9 @@ router.get('/usage', authenticateToken, async (req, res) => {
  */
 router.post('/playback-event', authenticateToken, async (req, res) => {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(202).json({ success: true, recorded: false, skipped: 'db_unavailable' });
+    }
     const userId = req.user._id || req.user.userId || req.user.id;
     const result = await analyticsService.recordPlaybackEvent(userId, req.body);
     const io = req.app?.get('io');
@@ -224,8 +229,7 @@ router.post('/playback-event', authenticateToken, async (req, res) => {
     }
     res.json(result);
   } catch (err) {
-    console.error('[Analytics Playback Event Error]:', err.message);
-    res.status(400).json({ error: err.message });
+    return sendSafeError(res, 400, 'Invalid playback event payload', err, 'AnalyticsPlaybackEvent');
   }
 });
 
@@ -235,6 +239,9 @@ router.post('/playback-event', authenticateToken, async (req, res) => {
  */
 router.post('/website-heartbeat', authenticateToken, async (req, res) => {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(202).json({ success: true, skipped: 'db_unavailable' });
+    }
     const userId = req.user._id || req.user.userId || req.user.id;
     const userAgent = req.headers['user-agent'] || '';
     const result = await analyticsService.recordWebsiteHeartbeat(userId, {
@@ -243,8 +250,7 @@ router.post('/website-heartbeat', authenticateToken, async (req, res) => {
     });
     res.json(result);
   } catch (err) {
-    console.error('[Analytics Heartbeat Error]:', err.message);
-    res.status(400).json({ error: err.message });
+    return sendSafeError(res, 400, 'Invalid heartbeat payload', err, 'AnalyticsHeartbeat');
   }
 });
 
@@ -254,13 +260,15 @@ router.post('/website-heartbeat', authenticateToken, async (req, res) => {
  */
 router.post('/website-session-end', authenticateToken, async (req, res) => {
   try {
+    if (mongoose.connection.readyState !== 1) {
+      return res.status(202).json({ success: true, skipped: 'db_unavailable' });
+    }
     const userId = req.user._id || req.user.userId || req.user.id;
     const { sessionId } = req.body || {};
     await analyticsService.closeWebsiteSession(userId, sessionId);
     res.json({ success: true });
   } catch (err) {
-    console.error('[Analytics Session End Error]:', err.message);
-    res.status(400).json({ error: err.message });
+    return sendSafeError(res, 400, 'Invalid session end payload', err, 'AnalyticsSessionEnd');
   }
 });
 

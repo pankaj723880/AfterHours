@@ -732,57 +732,34 @@ export const listeningStatsService = {
           source
         };
 
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 4000);
+        // 60s silent backoff if analytics endpoint is waking up (502/503) or unreachable
+        if (typeof window !== 'undefined' && Date.now() < (window.__loopraAnalyticsBackoffUntil || 0)) {
+          queueFailedPlaybackEvent(`${base}/api/analytics/playback-event`, token, payload);
+        } else {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 4000);
 
-        fetch(`${base}/api/analytics/playback-event`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify(payload),
-          signal: controller.signal,
-          keepalive: true
-        }).then(res => {
-          clearTimeout(timeoutId);
-          if (!res.ok && res.status >= 500) {
-            queueFailedPlaybackEvent(`${base}/api/analytics/playback-event`, token, payload);
-          }
-        }).catch(() => {
-          clearTimeout(timeoutId);
-          // Controlled non-blocking fallback to legacy endpoint
-          const fallbackCtrl = new AbortController();
-          const fallbackTimeout = setTimeout(() => fallbackCtrl.abort(), 4000);
-          fetch(`${base}/api/listening-events`, {
+          fetch(`${base}/api/analytics/playback-event`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               'Authorization': `Bearer ${token}`
             },
-            body: JSON.stringify({
-              trackId,
-              title,
-              artist,
-              thumbnail,
-              eventType,
-              duration: durSec,
-              listenedDuration: listenedSec,
-              playSessionId,
-              source
-            }),
-            signal: fallbackCtrl.signal,
+            body: JSON.stringify(payload),
+            signal: controller.signal,
             keepalive: true
           }).then(res => {
-            clearTimeout(fallbackTimeout);
+            clearTimeout(timeoutId);
             if (!res.ok && res.status >= 500) {
+              if (typeof window !== 'undefined') window.__loopraAnalyticsBackoffUntil = Date.now() + 60000;
               queueFailedPlaybackEvent(`${base}/api/analytics/playback-event`, token, payload);
             }
           }).catch(() => {
-            clearTimeout(fallbackTimeout);
+            clearTimeout(timeoutId);
+            if (typeof window !== 'undefined') window.__loopraAnalyticsBackoffUntil = Date.now() + 60000;
             queueFailedPlaybackEvent(`${base}/api/analytics/playback-event`, token, payload);
           });
-        });
+        }
       } catch (e) {}
     }
 

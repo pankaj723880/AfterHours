@@ -5686,7 +5686,9 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
             return;
           }
         } catch (fetchErr) {
-          console.warn('[SmartQueue] Autoplay fetch failed:', fetchErr);
+          if (fetchErr?.name !== 'AbortError') {
+            console.warn('[SmartQueue] Autoplay fetch failed:', fetchErr);
+          }
         }
       }
     }
@@ -6677,6 +6679,11 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
 
           if (isRestricted && failedId) {
             markVideoIdRestricted(failedId);
+            fetch(getApiUrl('/api/youtube/blocked'), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ videoId: failedId })
+            }).catch(() => {});
             if (Array.isArray(smartQueueRef.current) && smartQueueRef.current.length > 0) {
               const filteredSmart = smartQueueRef.current.filter(s => (s?.id || s?.videoId) !== failedId);
               smartQueueRef.current = filteredSmart;

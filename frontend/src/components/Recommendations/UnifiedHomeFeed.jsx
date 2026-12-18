@@ -4,6 +4,7 @@ import { getApiUrl } from '../../utils/apiUrl';
 import { getCachedApi, setCachedApi } from '../../utils/apiCache';
 
 const HOME_FEED_CLIENT_TTL_MS = 15 * 60 * 1000; // 15 minutes
+let homeFeed404CooldownUntil = 0;
 
 const getGuestId = () => {
   try {
@@ -127,9 +128,56 @@ export default function UnifiedHomeFeed({
         headers.Authorization = `Bearer ${authToken}`;
       }
 
-      const res = await fetch(getApiUrl(`/api/home-feed?${params.toString()}`), { headers });
-      if (!res.ok) return null;
-      const data = await res.json();
+      let data = null;
+      if (Date.now() >= homeFeed404CooldownUntil) {
+        const res = await fetch(getApiUrl(`/api/home-feed?${params.toString()}`), { headers });
+        if (res.ok) {
+          data = await res.json();
+        } else if (res.status === 404) {
+          homeFeed404CooldownUntil = Date.now() + 5 * 60 * 1000;
+        }
+      }
+
+      // Fallback to /api/recommendations/home-feed if /api/home-feed is 404 or not yet deployed
+      if (!data?.success) {
+        const fbRes = await fetch(getApiUrl(`/api/recommendations/home-feed?${params.toString()}`), { headers });
+        if (fbRes.ok) {
+          const fb = await fbRes.json();
+          if (fb?.success) {
+            data = {
+              success: true,
+              isColdStart: !fb.hasPersonalization,
+              visibleSections: {
+                jumpBackIn: false,
+                becauseYouListened: false,
+                timeMoodMix: true,
+                madeForYou: Array.isArray(fb.popularAlbums) && fb.popularAlbums.length > 0,
+                trendingRegional: true,
+              },
+              coldStartChips: { moods: ['Chill', 'Romantic', 'Acoustic', 'Party', 'Workout', 'Devotional'] },
+              sections: {
+                jumpBackIn: [],
+                timeMoodMix: {
+                  period: fb.timeSlot || 'evening',
+                  label: 'Curated For Your Vibe',
+                  subtitle: 'Personalized from cached catalog',
+                  items: fb.popularRadio || fb.trendingSongs || [],
+                },
+                becauseYouListened: null,
+                madeForYou: fb.popularAlbums?.length
+                  ? [{ id: 'mix_popular_albums', title: 'Popular Albums & Mixes', subtitle: 'Curated hits', items: fb.popularAlbums }]
+                  : [],
+                trendingRegional: {
+                  languages: ['Hindi', 'English', 'Punjabi', 'Bhojpuri', 'Lo-fi'],
+                  items: fb.trendingSongs || [],
+                  byLanguage: {},
+                },
+              },
+            };
+          }
+        }
+      }
+
       if (data?.success) {
         setCachedApi(`home_feed:${authToken ? 'auth' : getGuestId()}:${mood}:${lang}`, data);
         return data;
