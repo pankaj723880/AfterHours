@@ -398,7 +398,7 @@ app.route(['/api/admin/live-users-config', '/api/live-users-config'])
         config: updated
       });
     } catch (err) {
-      return res.status(400).json({ error: err.message });
+      return sendSafeError(res, 400, 'Invalid live users configuration', err, 'LiveUsersConfigPost');
     }
   })
   .put(authenticateToken, requireAdmin, async (req, res) => {
@@ -418,7 +418,7 @@ app.route(['/api/admin/live-users-config', '/api/live-users-config'])
         config: updated
       });
     } catch (err) {
-      return res.status(400).json({ error: err.message });
+      return sendSafeError(res, 400, 'Invalid live users configuration', err, 'LiveUsersConfigPut');
     }
   });
 
@@ -2305,16 +2305,60 @@ const POPULAR_QUERY_PATTERNS = [
   /anuv jain/i, /sufi/i, /trending/i, /hits/i, /romantic/i, /sad songs/i, /retro/i
 ];
 
-const getCachedSearch = (key, queryStr = '') => {
+// Error 150 / 101 embed-blocked videoId cache (24h TTL, bounded to 2000 entries)
+const BLOCKED_VIDEO_TTL_MS = 24 * 60 * 60 * 1000;
+const blockedVideoIds = new Map();
+const inFlightSearchRequests = new Map();
+const SEARCH_STALE_TTL_MS = 24 * 60 * 60 * 1000;
+
+const isVideoIdBlocked = (videoId) => {
+  if (!videoId) return false;
+  const ts = blockedVideoIds.get(String(videoId).trim());
+  if (!ts) return false;
+  if (Date.now() - ts > BLOCKED_VIDEO_TTL_MS) {
+    blockedVideoIds.delete(String(videoId).trim());
+    return false;
+  }
+  return true;
+};
+
+app.post('/api/youtube/blocked', (req, res) => {
+  const rawId = (req.body?.videoId || req.query?.videoId || '').toString().trim();
+  const cleanId = rawId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
+  if (!cleanId) {
+    return res.status(400).json({ error: 'Valid videoId is required' });
+  }
+  if (blockedVideoIds.size >= 2000) {
+    const oldest = blockedVideoIds.keys().next().value;
+    if (oldest) blockedVideoIds.delete(oldest);
+  }
+  blockedVideoIds.set(cleanId, Date.now());
+  return res.json({ success: true, videoId: cleanId });
+});
+
+app.get('/api/youtube/blocked', (req, res) => {
+  const now = Date.now();
+  const active = [];
+  for (const [id, ts] of blockedVideoIds.entries()) {
+    if (now - ts <= BLOCKED_VIDEO_TTL_MS) active.push(id);
+    else blockedVideoIds.delete(id);
+  }
+  res.json({ success: true, count: active.length, videoIds: active });
+});
+
+const getCachedSearch = (key, queryStr = '', { allowStale = false } = {}) => {
   const cached = searchCache.get(key);
   if (!cached) return null;
+  const age = Date.now() - cached.timestamp;
   const isPopular = queryStr && POPULAR_QUERY_PATTERNS.some(p => p.test(queryStr));
   const ttl = isPopular ? POPULAR_SEARCH_CACHE_TTL : SEARCH_CACHE_TTL;
-  if (Date.now() - cached.timestamp < ttl) {
-    // Sanitize cached items to ensure no non-music items persist from earlier queries
+  const maxTtl = allowStale ? SEARCH_STALE_TTL_MS : ttl;
+  if (age < maxTtl) {
+    // Sanitize cached items to ensure no non-music or Error-150 blocked items persist
     if (cached.data && Array.isArray(cached.data.items)) {
       const cleanItems = cached.data.items.filter(item => {
         const vid = item?.id?.videoId || (typeof item?.id === 'string' ? item.id : null) || item?.videoId;
+        if (!vid || isVideoIdBlocked(vid)) return false;
         const testTrack = {
           id: vid,
           title: item?.snippet?.title || item?.title || '',
@@ -2324,17 +2368,20 @@ const getCachedSearch = (key, queryStr = '') => {
         return isValidMusicTrack(testTrack);
       });
       if (cleanItems.length === 0) {
-        searchCache.delete(key);
+        if (age >= ttl) searchCache.delete(key);
         return null;
       }
       return {
         ...cached.data,
-        items: cleanItems
+        items: cleanItems,
+        ...(age >= ttl ? { stale: true } : {})
       };
     }
     return cached.data;
   }
-  searchCache.delete(key);
+  if (age >= SEARCH_STALE_TTL_MS) {
+    searchCache.delete(key);
+  }
   return null;
 };
 
@@ -2600,7 +2647,7 @@ export const normalizeMusicSearchQuery = (rawQuery = '') => {
 
 app.get(['/api/youtube/search', '/api/search', '/search'], searchLimiter, async (req, res) => {
   try {
-  const SEARCH_DEADLINE_MS = 5500;
+  const SEARCH_DEADLINE_MS = 7000;
   const searchStartMs = Date.now();
   const hasSearchBudget = () => (Date.now() - searchStartMs) < SEARCH_DEADLINE_MS;
 
@@ -2644,6 +2691,16 @@ app.get(['/api/youtube/search', '/api/search', '/search'], searchLimiter, async 
     return res.json(cached);
   }
 
+  // Deduplicate concurrent identical searches on Render
+  if (inFlightSearchRequests.has(cacheKey)) {
+    try {
+      const sharedPayload = await inFlightSearchRequests.get(cacheKey);
+      if (sharedPayload) return res.json(sharedPayload);
+    } catch (_) {}
+  }
+
+  const executeSearch = async () => {
+
   // 1. Try YouTube Data API v3 with centralized key resolver (DB prioritized, then env fallback)
   let eligibleKeyRecords = [];
   try {
@@ -2674,7 +2731,7 @@ app.get(['/api/youtube/search', '/api/search', '/search'], searchLimiter, async 
 
         const response = await axios.get('https://www.googleapis.com/youtube/v3/search', {
           params,
-          timeout: 4500
+          timeout: 6000
         });
 
         if (response.data && Array.isArray(response.data.items)) {
@@ -2765,7 +2822,7 @@ app.get(['/api/youtube/search', '/api/search', '/search'], searchLimiter, async 
             personalizedFeedService.bulkUpsertSongs(finalTracks).catch(() => {});
           });
 
-          return res.json(resultPayload);
+          return resultPayload;
         }
       } catch (apiErr) {
         const status = apiErr.response?.status;
@@ -2931,7 +2988,7 @@ app.get(['/api/youtube/search', '/api/search', '/search'], searchLimiter, async 
         personalizedFeedService.bulkUpsertSongs(chosen).catch(() => {});
       });
 
-      return res.json(resultPayload);
+      return resultPayload;
     }
   } catch (err) {
     console.error('[YouTube Search Notice]:', err.message);
@@ -2950,26 +3007,35 @@ app.get(['/api/youtube/search', '/api/search', '/search'], searchLimiter, async 
         .lean()
         .maxTimeMS(1500);
       if (Array.isArray(dbDocs) && dbDocs.length > 0) {
-        const items = dbDocs.map(d => ({
-          id: { videoId: d.videoId },
-          snippet: {
-            title: d.title,
-            channelTitle: d.artist || d.channel || 'Unknown Artist',
-            thumbnails: {
-              high: { url: d.thumbnail || `https://i.ytimg.com/vi/${d.videoId}/hqdefault.jpg` },
-              medium: { url: d.thumbnail || `https://i.ytimg.com/vi/${d.videoId}/mqdefault.jpg` },
-              default: { url: d.thumbnail || `https://i.ytimg.com/vi/${d.videoId}/mqdefault.jpg` }
+        const items = dbDocs
+          .filter(d => d?.videoId && !isVideoIdBlocked(d.videoId))
+          .map(d => ({
+            id: { videoId: d.videoId },
+            snippet: {
+              title: d.title,
+              channelTitle: d.artist || d.channel || 'Unknown Artist',
+              thumbnails: {
+                medium: { url: d.thumbnail || `https://i.ytimg.com/vi/${d.videoId}/mqdefault.jpg` },
+                default: { url: d.thumbnail || `https://i.ytimg.com/vi/${d.videoId}/mqdefault.jpg` }
+              }
             }
-          }
-        }));
-        const resultPayload = { items, nextPageToken: null, source: 'db_cache' };
-        setCachedSearch(cacheKey, resultPayload);
-        return res.json(resultPayload);
+          }));
+        if (items.length > 0) {
+          const resultPayload = { items, nextPageToken: null, source: 'db_cache' };
+          setCachedSearch(cacheKey, resultPayload);
+          return resultPayload;
+        }
       }
     } catch (_) {}
   }
 
-  // 4. Resilient Curated Fallback if search scraper is rate-limited (e.g. 429) or empty
+  // 4. Stale-while-revalidate fallback if upstream & DB yielded nothing
+  const staleCached = getCachedSearch(cacheKey, queryStr, { allowStale: true });
+  if (staleCached && Array.isArray(staleCached.items) && staleCached.items.length > 0) {
+    return staleCached;
+  }
+
+  // 5. Resilient Curated Fallback if search scraper is rate-limited (e.g. 429) or empty
   const fallback = getCuratedFallback(queryStr);
   if (fallback) {
     const singleFallback = filterSingleSongs(fallback);
@@ -2985,7 +3051,6 @@ app.get(['/api/youtube/search', '/api/search', '/search'], searchLimiter, async 
         title: t.title,
         channelTitle: t.channel,
         thumbnails: {
-          high: { url: t.thumbnail },
           medium: { url: t.thumbnail },
           default: { url: t.thumbnail }
         }
@@ -2994,10 +3059,20 @@ app.get(['/api/youtube/search', '/api/search', '/search'], searchLimiter, async 
     metricsService.recordYouTube('fallback');
     const resultPayload = { items: chosen, nextPageToken };
     setCachedSearch(cacheKey, resultPayload);
-    return res.json(resultPayload);
+    return resultPayload;
   }
 
-  return res.json({ items: [], nextPageToken: null });
+  return { items: [], nextPageToken: null };
+  }; // end executeSearch
+
+  const searchPromise = executeSearch();
+  inFlightSearchRequests.set(cacheKey, searchPromise);
+  try {
+    const finalPayload = await searchPromise;
+    return res.json(finalPayload);
+  } finally {
+    inFlightSearchRequests.delete(cacheKey);
+  }
   } catch (outerErr) {
     console.error('[Search Route Error]:', outerErr?.message || outerErr);
     if (!res.headersSent) {

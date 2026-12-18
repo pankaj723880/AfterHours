@@ -275,6 +275,10 @@ socket.on('listening_stats_updated', (data) => {
   }
 });
 
+const inFlightBackendRequests = new Map();
+const failedBackendCooldowns = new Map();
+const BACKEND_FAILURE_COOLDOWN_MS = 25000;
+
 const fetchFromBackend = async (query, options = {}) => {
   // Strict bounded timeout (default 10s for interactive search) with max 1 retry
   const timeoutMs = options.timeoutMs || 10000;
@@ -298,6 +302,20 @@ const fetchFromBackend = async (query, options = {}) => {
   const cachedEntry = !bypassCache ? getCachedApi(searchCacheKey, 20 * 60 * 1000) : null;
   if (cachedEntry?.data && !cachedEntry.isStale) {
     return cachedEntry.data;
+  }
+
+  // Per-query 25s cooldown after a timeout/failure to prevent back-to-back retries & console spam
+  const cooldownUntil = failedBackendCooldowns.get(searchCacheKey) || 0;
+  if (!bypassCache && Date.now() < cooldownUntil) {
+    if (cachedEntry?.data) {
+      return cachedEntry.data;
+    }
+    throw new Error('Search is cooling down after a timeout. Please wait a few seconds and retry.');
+  }
+
+  // Deduplicate concurrent identical requests when no caller-specific AbortSignal is attached
+  if (!callerSignal && inFlightBackendRequests.has(searchCacheKey)) {
+    return inFlightBackendRequests.get(searchCacheKey);
   }
 
   // Function to execute a fetch attempt with its own bounded timeout and caller cancellation listener
@@ -344,44 +362,60 @@ const fetchFromBackend = async (query, options = {}) => {
     }
   };
 
-  try {
-    let res;
+  const runRequest = (async () => {
     try {
-      res = await attemptFetch(getApiUrl(path), timeoutMs);
-    } catch (primaryErr) {
-      if (callerSignal && callerSignal.aborted) {
-        throw primaryErr;
+      let res;
+      try {
+        res = await attemptFetch(getApiUrl(path), timeoutMs);
+      } catch (primaryErr) {
+        if (callerSignal && callerSignal.aborted) {
+          throw primaryErr;
+        }
+        // If primary URL failed and wasn't already pointing to Render, failover to direct Render URL with fresh controller
+        if (!BACKEND_URL.includes('onrender.com')) {
+          res = await attemptFetch(`https://afterhours-zvic.onrender.com${path}`, timeoutMs);
+        } else {
+          throw primaryErr;
+        }
       }
-      // If primary URL failed and wasn't already pointing to Render, failover to direct Render URL with fresh controller
-      if (!BACKEND_URL.includes('onrender.com')) {
-        res = await attemptFetch(`https://afterhours-zvic.onrender.com${path}`, timeoutMs);
-      } else {
-        throw primaryErr;
-      }
-    }
 
-    const parsed = await safeParseJsonResponse(res, 'Backend search failed');
-    if (!parsed.ok) {
-      throw new Error(parsed.error);
+      const parsed = await safeParseJsonResponse(res, 'Backend search failed');
+      if (!parsed.ok) {
+        throw new Error(parsed.error);
+      }
+      const result = parsed.data || { items: [] };
+      if (Array.isArray(result.items) && result.items.length > 0) {
+        setCachedApi(searchCacheKey, result);
+      }
+      failedBackendCooldowns.delete(searchCacheKey);
+      return result;
+    } catch (err) {
+      if (callerSignal && callerSignal.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      const wasCoolingDown = Date.now() < (failedBackendCooldowns.get(searchCacheKey) || 0);
+      failedBackendCooldowns.set(searchCacheKey, Date.now() + BACKEND_FAILURE_COOLDOWN_MS);
+      if (cachedEntry?.data) {
+        if (!wasCoolingDown) {
+          console.info('Backend waking up — serving stale cached search results for:', query);
+        }
+        return cachedEntry.data;
+      }
+      if (err?.name !== 'AbortError' && !wasCoolingDown) {
+        console.warn("Backend fetch notice:", err.message);
+      }
+      throw err;
+    } finally {
+      if (!callerSignal) {
+        inFlightBackendRequests.delete(searchCacheKey);
+      }
     }
-    const result = parsed.data || { items: [] };
-    if (Array.isArray(result.items) && result.items.length > 0) {
-      setCachedApi(searchCacheKey, result);
-    }
-    return result;
-  } catch (err) {
-    if (callerSignal && callerSignal.aborted) {
-      throw new DOMException('Aborted', 'AbortError');
-    }
-    if (cachedEntry?.data) {
-      console.warn('Backend waking up — serving stale cached search results for:', query);
-      return cachedEntry.data;
-    }
-    if (err?.name !== 'AbortError') {
-      console.warn("Backend fetch notice:", err.message);
-    }
-    throw err;
+  })();
+
+  if (!callerSignal) {
+    inFlightBackendRequests.set(searchCacheKey, runRequest);
   }
+  return runRequest;
 };
 
 // Direct audio URL resolution removed to avoid CORS and 206 failures
@@ -2077,12 +2111,24 @@ export default function App() {
 
   useEffect(() => {
     const fetchDynamicSection = async (query, setState, storageKey, options = {}) => {
+      // 1. Hydrate from timestamped localStorage cache immediately; skip network if fresh (< 20 min)
+      const timedCache = getCachedApi(`dynamic_section:${storageKey}`, 20 * 60 * 1000);
+      if (timedCache?.data && Array.isArray(timedCache.data) && timedCache.data.length >= 3) {
+        const validTimed = filterSingleSongs(timedCache.data).filter(t => isCleanMusicTrack(t));
+        if (validTimed.length >= 3) {
+          setState(validTimed);
+          if (!timedCache.isStale) {
+            return;
+          }
+        }
+      }
+
       try {
         const targetLimit = options.targetLimit || 12;
         let collected = [];
         let pageToken = null;
         let attempts = 0;
-        const maxAttempts = options.maxAttempts || 6;
+        const maxAttempts = options.maxAttempts || 4;
         const dedup = new TrackDeduplicator();
 
         // Extra query variants if initial batch runs low on clean candidates
@@ -2142,6 +2188,7 @@ export default function App() {
         if (collected.length >= 3) {
           const finalTracks = collected.slice(0, targetLimit);
           setState(finalTracks);
+          setCachedApi(`dynamic_section:${storageKey}`, finalTracks);
           try { localStorage.setItem(storageKey, JSON.stringify(finalTracks)); } catch (e) {}
         }
       } catch (e) {
