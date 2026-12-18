@@ -2938,10 +2938,15 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
     contextQueueRef.current = contextQueue;
   }, [contextQueue]);
 
+  const suggestedFallbackPool = useMemo(
+    () => [...(contextQueue || []), ...(trendingSongs || [])],
+    [contextQueue, trendingSongs]
+  );
+
   // Replaces contextQueue when switching playlists/albums while preserving manual userQueue
   const replaceContextQueue = useCallback((tracks = []) => {
     const cleanContext = Array.isArray(tracks) ? tracks : [];
-    setContextQueue(cleanContext);
+    setContextQueue(prev => (prev === cleanContext ? prev : cleanContext));
     contextQueueRef.current = cleanContext;
 
     const activeUserQ = userQueueRef.current || [];
@@ -2951,7 +2956,12 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
       return !tid || !userIds.has(tid);
     });
     const merged = [...activeUserQ, ...dedupedContext];
-    setQueue(merged);
+    setQueue(prev => {
+      if (prev.length === merged.length && prev.every((item, idx) => (item?.id || item?.videoId) === (merged[idx]?.id || merged[idx]?.videoId))) {
+        return prev;
+      }
+      return merged;
+    });
     queueRef.current = merged;
   }, []);
 
@@ -4727,8 +4737,8 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
 
   useEffect(() => {
     const updateClock = () => {
-      const now = new Date();
-      setClockString(now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+      const nextTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      setClockString(prev => (prev === nextTime ? prev : nextTime));
     };
     updateClock();
     const clockInterval = setInterval(updateClock, 1000);
@@ -4744,8 +4754,8 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
           const count = typeof data?.count === 'number' ? data.count : (typeof data === 'number' ? data : null);
           if (count !== null && !isNaN(count)) {
             verifiedLiveUsersRef.current = count;
-            setActiveUsersCount(count);
-            setIsLiveCountStale(false);
+            setActiveUsersCount(prev => (prev === count ? prev : count));
+            setIsLiveCountStale(prev => (prev === false ? prev : false));
           }
         })
         .catch(() => {
@@ -13056,7 +13066,7 @@ const isValidMongoId = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.tes
                   onPlaySong={playSong}
                   onAddToQueue={addToQueue}
                   queue={queue}
-                  fallbackPool={[...(contextQueue || []), ...(trendingSongs || [])]}
+                  fallbackPool={suggestedFallbackPool}
                   isContinuousListening={isContinuousListening}
                   onToggleContinuousListening={toggleContinuousListening}
                   onOpenQueue={() => setMobileQueueTab('queue')}

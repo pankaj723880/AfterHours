@@ -85,5 +85,6 @@ const cachedSongSchema = new mongoose.Schema({
 cachedSongSchema.index({ artist: 1, durationSec: 1 });
 cachedSongSchema.index({ language: 1, durationSec: 1 });
 cachedSongSchema.index({ isCleanSingleSong: 1, durationSec: 1 });
+cachedSongSchema.index({ isCleanSingleSong: 1, playCount: -1, lastPlayedAt: -1 });
 
 export default mongoose.model('CachedSong', cachedSongSchema);

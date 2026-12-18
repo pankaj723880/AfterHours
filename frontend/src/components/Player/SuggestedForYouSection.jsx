@@ -4,6 +4,7 @@ import { getCleanThumbnail, isThumbnailUrlFormatValid, isVideoIdRestricted } fro
 import { sanitizeTrackMetadata } from '../../utils/mediaSessionManager';
 import { CURATED_STATION_TRACKS } from '../../constants/curatedPlaylists';
 import { getApiUrl } from '../../utils/apiUrl';
+import { getCachedApi, setCachedApi } from '../../utils/apiCache';
 import DownloadTrackButton from '../Offline/DownloadTrackButton';
 
 // Client-side in-memory cache keyed by track ID to avoid duplicate network fetches
@@ -123,6 +124,11 @@ const getCachedSuggestions = (trackKey) => {
   if (suggestionsCache.has(trackKey)) {
     return suggestionsCache.get(trackKey);
   }
+  const lsCached = getCachedApi(`similar:${trackKey}`, 30 * 60 * 1000);
+  if (lsCached?.data && Array.isArray(lsCached.data) && lsCached.data.length > 0 && !lsCached.isStale) {
+    suggestionsCache.set(trackKey, lsCached.data);
+    return lsCached.data;
+  }
   try {
     const raw = sessionStorage.getItem(`loopra_similar_${trackKey}`);
     if (raw) {
@@ -139,6 +145,7 @@ const getCachedSuggestions = (trackKey) => {
 const setCachedSuggestions = (trackKey, items) => {
   if (!trackKey || !Array.isArray(items)) return;
   suggestionsCache.set(trackKey, items);
+  setCachedApi(`similar:${trackKey}`, items);
   try {
     sessionStorage.setItem(`loopra_similar_${trackKey}`, JSON.stringify(items));
   } catch (_) {}
@@ -163,8 +170,12 @@ export default function SuggestedForYouSection({
   const lastFetchedKeyRef = useRef('');
 
   const onSuggestionsLoadedRef = useRef(onSuggestionsLoaded);
+  const currentSongRef = useRef(currentSong);
+  const fallbackPoolRef = useRef(fallbackPool);
   useEffect(() => {
     onSuggestionsLoadedRef.current = onSuggestionsLoaded;
+    currentSongRef.current = currentSong;
+    fallbackPoolRef.current = fallbackPool;
   });
 
   // Extract clean primitive identifiers to avoid object reference churning
@@ -224,7 +235,7 @@ export default function SuggestedForYouSection({
       setCooldownRemaining(remainingSec);
       setLoading(false);
       // Smoothly fall back to context/curated catalog so suggestions is never stuck empty
-      const catalogFallback = generateCatalogFallback(currentSong, fallbackPool);
+      const catalogFallback = generateCatalogFallback(currentSongRef.current, fallbackPoolRef.current);
       if (catalogFallback.length > 0) {
         setSuggestions(catalogFallback);
         setError(null);
@@ -263,6 +274,15 @@ export default function SuggestedForYouSection({
     }
     const abortController = new AbortController();
     abortControllerRef.current = abortController;
+    const timeoutId = setTimeout(() => abortController.abort(), 7000);
+
+    // Zero perceived lag: immediately populate from context/curated fallback while live API resolves
+    if (!forceRefresh) {
+      const instantFallback = generateCatalogFallback(currentSongRef.current, fallbackPoolRef.current);
+      if (instantFallback.length > 0) {
+        setSuggestions((prev) => (prev.length > 0 ? prev : instantFallback));
+      }
+    }
 
     setLoading(true);
     setError(null);
@@ -293,7 +313,7 @@ export default function SuggestedForYouSection({
           setCooldownRemaining(Math.ceil(cooldownMs / 1000));
 
           // Return fallback immediately to avoid throwing error and leaving UI blank
-          const catalogFallback = generateCatalogFallback(currentSong, fallbackPool);
+          const catalogFallback = generateCatalogFallback(currentSongRef.current, fallbackPoolRef.current);
           if (catalogFallback.length > 0) {
             return { items: catalogFallback, _isFallback: true };
           }
@@ -398,7 +418,7 @@ export default function SuggestedForYouSection({
 
           // If still less than 10, fill from context/curated catalog fallback
           if (combined.length < 10) {
-            const fallbackList = generateCatalogFallback(currentSong, fallbackPool);
+            const fallbackList = generateCatalogFallback(currentSongRef.current, fallbackPoolRef.current);
             for (const fb of fallbackList) {
               const fbId = String(fb.id || fb.videoId || '').toLowerCase().trim();
               if (fbId && !seenIds.has(fbId)) {
@@ -418,7 +438,7 @@ export default function SuggestedForYouSection({
           }
           return combined;
         } else {
-          const catalogFallback = generateCatalogFallback(currentSong, fallbackPool);
+          const catalogFallback = generateCatalogFallback(currentSongRef.current, fallbackPoolRef.current);
           if (catalogFallback.length > 0) {
             setSuggestions(catalogFallback);
             setError(null);
@@ -433,7 +453,7 @@ export default function SuggestedForYouSection({
       })
       .catch((err) => {
         if (err?.name === 'AbortError') return;
-        const catalogFallback = generateCatalogFallback(currentSong, fallbackPool);
+        const catalogFallback = generateCatalogFallback(currentSongRef.current, fallbackPoolRef.current);
         if (catalogFallback.length > 0) {
           setSuggestions(catalogFallback);
           setError(null);
@@ -451,12 +471,13 @@ export default function SuggestedForYouSection({
         }
       })
       .finally(() => {
+        clearTimeout(timeoutId);
         inFlightRequests.delete(primaryKey);
         setLoading(false);
       });
 
     inFlightRequests.set(primaryKey, fetchPromise);
-  }, [primaryKey, trackId, trackTitle, trackArtist, trackGenre, trackMood, trackCategory, trackType, trackMovie, currentSong]);
+  }, [primaryKey, trackId, trackTitle, trackArtist, trackGenre, trackMood, trackCategory, trackType, trackMovie]);
 
   // Clean effect driven strictly by primary primitive key changes
   useEffect(() => {
